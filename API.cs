@@ -11,23 +11,20 @@ using ClassicUO.Game;
 using ClassicUO.Game.Data;
 using ClassicUO.Game.GameObjects;
 using ClassicUO.Game.Managers;
+using ClassicUO.Game.Managers.Structs;
 using ClassicUO.Game.Scenes;
 using ClassicUO.Game.UI.Controls;
 using ClassicUO.Game.UI.Gumps;
-using ClassicUO.Input;
 using ClassicUO.LegionScripting.PyClasses;
 using ClassicUO.Network;
 using ClassicUO.Utility;
-using FontStashSharp.RichText;
 using IronPython.Runtime;
 using Microsoft.Scripting.Hosting;
 using Microsoft.Scripting.Utils;
 using Microsoft.Xna.Framework;
-using Button = ClassicUO.Game.UI.Controls.Button;
 using Control = ClassicUO.Game.UI.Controls.Control;
 using Label = ClassicUO.Game.UI.Controls.Label;
 using Lock = ClassicUO.Game.Data.Lock;
-using RadioButton = ClassicUO.Game.UI.Controls.RadioButton;
 using CUOKeyboard = ClassicUO.Input.Keyboard;
 
 namespace ClassicUO.LegionScripting
@@ -38,16 +35,19 @@ namespace ClassicUO.LegionScripting
     public class API : IDisposable
     {
         private volatile bool disposed = false;
+        private readonly ScriptFile _scriptFile;
 
-        public API(ScriptEngine engine)
+        public API(ScriptEngine engine, ScriptFile script)
         {
             this.engine = engine;
-            Events = new Events(engine, this);
+            _scriptFile = script;
+            Events = new PyEvents(engine, this);
+            Gumps = new PyGumps(this);
         }
 
         internal ScriptEngine engine;
 
-        private ConcurrentBag<Gump> gumps = new();
+        internal ConcurrentBag<Gump> gumps = new();
 
         #region Python Callback Queue
 
@@ -120,7 +120,8 @@ namespace ClassicUO.LegionScripting
 
         private ConcurrentBag<uint> ignoreList = new();
         private ConcurrentQueue<PyJournalEntry> journalEntries = new();
-        private World World = Client.Game.UO.World;
+        private ConcurrentQueue<PySoundEntry> soundEntries = new();
+        internal World World = Client.UnitTestingActive ? new World() : Client.Game.UO.World;
         private Item backpack;
         private PyPlayer player;
         private bool keyboardHooked = false;
@@ -143,7 +144,7 @@ namespace ClassicUO.LegionScripting
         {
             if (disposed) return;
 
-            if (pressedKeys.TryAdd(hotkey, true) && hotkeyCallbacks.TryGetValue(hotkey, out var callback))
+            if (pressedKeys.TryAdd(hotkey, true) && hotkeyCallbacks.TryGetValue(hotkey, out object callback))
             {
                 ScheduleCallback(callback);
             }
@@ -170,15 +171,22 @@ namespace ClassicUO.LegionScripting
 
             hotkeyCallbacks.Clear();
             pressedKeys.Clear();
-
         }
 
-        public ConcurrentQueue<PyJournalEntry> JournalEntries
-        {
-            get { return journalEntries; }
-        }
+        public ConcurrentQueue<PyJournalEntry> JournalEntries => journalEntries;
+        public ConcurrentQueue<PySoundEntry> SoundEntries => soundEntries;
 
         #region Properties
+
+        /// <summary>
+        /// Get this scripts full filename
+        /// </summary>
+        public string ScriptName => _scriptFile != null ? _scriptFile.FileName : string.Empty;
+
+        /// <summary>
+        /// Get the full path to the file, no filename included. Use API.ScriptName to get the script.
+        /// </summary>
+        public string ScriptPath => _scriptFile != null ? _scriptFile.Path : string.Empty;
 
         /// <summary>
         /// Get the player's backpack serial
@@ -216,7 +224,7 @@ namespace ClassicUO.LegionScripting
         {
             get
             {
-                var i = MainThreadQueue.InvokeOnMainThread(() => World.Player.FindItemByLayer(Layer.Bank));
+                Item i = MainThreadQueue.InvokeOnMainThread(() => World.Player.FindItemByLayer(Layer.Bank));
                 return i != null ? i.Serial : 0;
             }
         }
@@ -251,9 +259,11 @@ namespace ClassicUO.LegionScripting
         /// <summary>
         /// Access useful player settings.
         /// </summary>
-        public static PyProfile PyProfile = new();
+        public static PyProfile Profile = new();
 
-        public Events Events;
+        public PyEvents Events;
+
+        public PyGumps Gumps;
 
         /// <summary>
         /// Check if the script has been requested to stop.
@@ -357,10 +367,7 @@ namespace ClassicUO.LegionScripting
         /// </summary>
         /// <param name="name">Name of the var</param>
         /// <param name="value">Value, can be a number, text, or *most* other objects too.</param>
-        public void SetSharedVar(string name, object value)
-        {
-            sharedVars[name] = value;
-        }
+        public void SetSharedVar(string name, object value) => sharedVars[name] = value;
 
         /// <summary>
         /// Get the value of a shared variable.
@@ -375,7 +382,7 @@ namespace ClassicUO.LegionScripting
         /// <returns></returns>
         public object GetSharedVar(string name)
         {
-            if (sharedVars.TryGetValue(name, out var v))
+            if (sharedVars.TryGetValue(name, out object v))
                 return v;
             return null;
         }
@@ -388,10 +395,7 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <param name="name">Name of the var</param>
-        public void RemoveSharedVar(string name)
-        {
-            sharedVars.TryRemove(name, out _);
-        }
+        public void RemoveSharedVar(string name) => sharedVars.TryRemove(name, out _);
 
         /// <summary>
         /// Clear all shared vars.
@@ -400,10 +404,7 @@ namespace ClassicUO.LegionScripting
         /// API.ClearSharedVars()
         /// ```
         /// </summary>
-        public void ClearSharedVars()
-        {
-            sharedVars.Clear();
-        }
+        public void ClearSharedVars() => sharedVars.Clear();
 
         /// <summary>
         /// Close all gumps created by the API unless marked to remain open.
@@ -411,10 +412,10 @@ namespace ClassicUO.LegionScripting
         public void CloseGumps()
         {
             int c = 0;
-            while (gumps.TryTake(out var g))
+            while (gumps.TryTake(out Gump g))
             {
                 if (g is { IsDisposed: false })
-                    MainThreadQueue.EnqueueAction(() => g?.Dispose());
+                    MainThreadQueue.EnqueueAction(() => DisposeGump(g));
 
                 c++;
 
@@ -476,8 +477,8 @@ namespace ClassicUO.LegionScripting
 
                 if (i != null)
                 {
-                    var bp = World.Player.Backpack;
-                    MoveItemQueue.Instance.Enqueue(i, bp);
+                    Item bp = World.Player.Backpack;
+                    ObjectActionQueue.Instance.Enqueue(new MoveRequest(i, bp).ToObjectActionQueueItem(), ActionPriority.MoveItem);
                     Found = i.Serial;
                     return new PyItem(i);
                 }
@@ -505,8 +506,8 @@ namespace ClassicUO.LegionScripting
 
                 if (i != null)
                 {
-                    var bp = World.Player.Backpack;
-                    MoveItemQueue.Instance.Enqueue(i, bp);
+                    Item bp = World.Player.Backpack;
+                    ObjectActionQueue.Instance.Enqueue(new MoveRequest(i, bp).ToObjectActionQueueItem(), ActionPriority.MoveItem);
                     Found = i.Serial;
                     return new PyItem(i);
                 }
@@ -588,6 +589,66 @@ namespace ClassicUO.LegionScripting
         );
 
         /// <summary>
+        /// Send a response to the currently open menu (uses the latest MenuGump).
+        /// Useful when menu IDs change every time (e.g., Tracking skill).
+        /// Returns true if a menu was found and a response was sent.
+        /// </summary>
+        public bool MenuResponseCurrent(int index, ushort itemGraphic = 0, ushort itemHue = 0) => MainThreadQueue.InvokeOnMainThread<bool>
+        (() =>
+            {
+                MenuGump menu = UIManager.Gumps.OfType<MenuGump>()
+                    .LastOrDefault(g => !g.IsDisposed && g.IsVisible);
+
+                if (menu == null)
+                    return false;
+
+                AsyncNetClient.Socket.Send_MenuResponse(menu.LocalSerial, (ushort)menu.ServerSerial, index, itemGraphic, itemHue);
+                menu.Dispose();
+                return true;
+            }
+        );
+
+        /// <summary>
+        /// Retrieve the current open menu's (uses the latest MenuGump) menu item descriptions.
+        /// Useful when menu IDs change every time (e.g., Tracking skill).
+        /// </summary>
+        /// <returns>List of <see cref="PyMenuItem"/> containing Index, Name, Graphic and Hue values for each menu item</returns>
+        public PythonList MenuItemsCurrent() => MainThreadQueue.InvokeOnMainThread<PythonList>
+        (() =>
+            {
+                MenuGump menu = UIManager.Gumps
+                    .OfType<MenuGump>()
+                    .LastOrDefault(g => !g.IsDisposed && g.IsVisible);
+
+                if (menu is null)
+                    return [];
+
+                PythonList items = [];
+                items.AddRange(menu.MenuItemsMetadata.Select(mim => new PyMenuItem(mim.Index, mim.Name, mim.Graphic, mim.Hue)));
+                return items;
+            }
+        );
+
+        /// <summary>
+        /// Send a response to the currently open gray menu (text list menu).
+        /// Returns true if a gray menu was found and a response was sent.
+        /// </summary>
+        public bool GrayMenuResponseCurrent(ushort index) => MainThreadQueue.InvokeOnMainThread<bool>
+        (() =>
+            {
+                GrayMenuGump menu = UIManager.Gumps.OfType<GrayMenuGump>()
+                    .LastOrDefault(g => !g.IsDisposed && g.IsVisible);
+
+                if (menu == null)
+                    return false;
+
+                AsyncNetClient.Socket.Send_GrayMenuResponse(menu.LocalSerial, (ushort)menu.ServerSerial, index);
+                menu.Dispose();
+                return true;
+            }
+        );
+
+        /// <summary>
         /// Attempt to equip an item. Layer is automatically detected.
         /// Example:
         /// ```py
@@ -600,15 +661,20 @@ namespace ClassicUO.LegionScripting
         public void EquipItem(uint serial) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
-                GameActions.PickUp(World, serial, 0, 0, 1);
-                GameActions.Equip(World);
+                if(ProfileManager.CurrentProfile.QueueManualItemMoves && World.Items.Get(serial) is Item i)
+                    ObjectActionQueue.Instance.Enqueue(ObjectActionQueueItem.EquipItem(serial, (Layer)i.ItemData.Layer), ActionPriority.EquipItem);
+                else
+                {
+                    GameActions.PickUp(World, serial, 0, 0, 1);
+                    GameActions.Equip(World);
+                }
             }
         );
 
         /// <summary>
         /// Clear the move item que of all items.
         /// </summary>
-        public void ClearMoveQueue() => MainThreadQueue.InvokeOnMainThread(() => Client.Game.GetScene<GameScene>()?.MoveItemQueue.Clear());
+        public void ClearMoveQueue() => MainThreadQueue.InvokeOnMainThread(() => ObjectActionQueue.Instance.ClearByPriority(ActionPriority.MoveItem));
 
         /// <summary>
         /// Move an item to another container.
@@ -636,7 +702,7 @@ namespace ClassicUO.LegionScripting
         public void QueueMoveItem(uint serial, uint destination, ushort amt = 0, int x = 0xFFFF, int y = 0xFFFF) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
-                Client.Game.GetScene<GameScene>()?.MoveItemQueue.Enqueue(serial, destination, amt, x, y);
+                ObjectActionQueue.Instance.Enqueue(new MoveRequest(serial, destination, amt, x, y).ToObjectActionQueueItem(), ActionPriority.MoveItem);
             }
         );
 
@@ -708,7 +774,7 @@ namespace ClassicUO.LegionScripting
                 if (!useCalculatedZ)
                     z = World.Player.Z + z;
 
-                Client.Game.GetScene<GameScene>()?.MoveItemQueue.Enqueue(serial, OSI ? uint.MaxValue : 0, amt, World.Player.X + x, World.Player.Y + y, z);
+                ObjectActionQueue.Instance.Enqueue(new MoveRequest(serial, OSI ? uint.MaxValue : 0, amt, World.Player.X + x, World.Player.Y + y, z).ToObjectActionQueueItem(), ActionPriority.MoveItem);
             }
         );
 
@@ -791,7 +857,11 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <param name="spellName">This can be a partial match. Fireba will cast Fireball.</param>
-        public void CastSpell(string spellName) => MainThreadQueue.InvokeOnMainThread(() => { GameActions.CastSpellByName(spellName); });
+        public void CastSpell(string spellName) => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            if(!GameActions.CastSpellByName(spellName, false))
+                GameActions.CastSpellByName(spellName);
+        });
 
         /// <summary>
         /// Dress from a saved dress configuration.
@@ -816,6 +886,37 @@ namespace ClassicUO.LegionScripting
         });
 
         /// <summary>
+        /// Undress from a saved dress configuration.
+        /// Example:
+        /// ```py
+        /// API.Undress("PvP Gear")
+        /// ```
+        /// </summary>
+        /// <param name="name">The name of the dress configuration</param>
+        public void Undress(string name) => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            if (string.IsNullOrEmpty(name))
+                return;
+
+            DressConfig config = DressAgentManager.Instance.CurrentPlayerConfigs
+                .FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            if (config != null)
+            {
+                DressAgentManager.Instance.UndressFromConfig(config);
+            }
+        });
+
+        /// <summary>
+        /// Undress all your equipment
+        /// </summary>
+        /// <param name="kr">True to use the faster KR packet(not supported everywhere)</param>
+        public void UndressAll(bool kr = false) => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            DressAgentManager.Instance.UndressAll(kr);
+        });
+
+        /// <summary>
         /// Get all available dress configurations.
         /// Example:
         /// ```py
@@ -828,7 +929,7 @@ namespace ClassicUO.LegionScripting
         public PythonList GetAvailableDressOutfits() => MainThreadQueue.InvokeOnMainThread(() =>
         {
             PythonList list = new();
-            foreach (var config in DressAgentManager.Instance.CurrentPlayerConfigs)
+            foreach (DressConfig config in DressAgentManager.Instance.CurrentPlayerConfigs)
             {
                 list.Add(config.Name);
             }
@@ -854,7 +955,7 @@ namespace ClassicUO.LegionScripting
         {
             if (string.IsNullOrEmpty(name))
             {
-                GameActions.Print("Invalid organizer name", 32);
+                GameActions.Print("Invalid organizer name", Constants.HUE_ERROR);
                 return;
             }
 
@@ -869,11 +970,11 @@ namespace ClassicUO.LegionScripting
         {
             if (string.IsNullOrEmpty(command))
             {
-                GameActions.Print("Command can't be empty", 32);
+                GameActions.Print("Command can't be empty", Constants.HUE_ERROR);
                 return;
             }
 
-            var split = command.Split(' ');
+            string[] split = command.Split(' ');
 
             World.Instance.CommandManager.Execute(split[0], split);
         }
@@ -951,7 +1052,7 @@ namespace ClassicUO.LegionScripting
         /// Say a message outloud.
         /// Example:
         /// ```py
-        /// API.Say("Hello friend!")
+        /// API.Msg("Hello friend!")
         /// ```
         /// </summary>
         /// <param name="message">The message to say</param>
@@ -1185,11 +1286,11 @@ namespace ClassicUO.LegionScripting
             MainThreadQueue.InvokeOnMainThread
                 (() =>
                 {
-                    var list = Utility.FindItems(graphic, uint.MaxValue, uint.MaxValue, container, hue, range)
+                    Item[] list = Utility.FindItems(graphic, uint.MaxValue, uint.MaxValue, container, hue, range)
                         .Where(i => !OnIgnoreList(i) && i.Amount >= minamount).ToArray();
 
                     List<PyItem> result = new();
-                    foreach (var item in list)
+                    foreach (Item item in list)
                     {
                         result.Add(new PyItem(item));
                     }
@@ -1270,7 +1371,7 @@ namespace ClassicUO.LegionScripting
                     return null;
 
                 var pythonList = new PythonList();
-                foreach (var item in resultList)
+                foreach (PyItem item in resultList)
                 {
                     pythonList.Add(item);
                 }
@@ -1297,9 +1398,9 @@ namespace ClassicUO.LegionScripting
         {
             if (!recursive)
             {
-                var list = Utility.FindItems(parentContainer: container).ToArray();
+                Item[] list = Utility.FindItems(parentContainer: container).ToArray();
                 List<PyItem> result = new();
-                foreach (var item in list)
+                foreach (Item item in list)
                 {
                     result.Add(new PyItem(item));
                 }
@@ -1314,7 +1415,7 @@ namespace ClassicUO.LegionScripting
             {
                 uint current = containers.Pop();
 
-                foreach (var item in Utility.FindItems(parentContainer: current))
+                foreach (Item item in Utility.FindItems(parentContainer: current))
                 {
                     results.Add(new PyItem(item));
                     containers.Push(item.Serial);
@@ -1340,7 +1441,7 @@ namespace ClassicUO.LegionScripting
         public void UseType(uint graphic, ushort hue = ushort.MaxValue, uint container = uint.MaxValue, bool skipQueue = true) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
-                var result = Utility.FindItems(graphic, hue: hue, parentContainer: container);
+                List<Item> result = Utility.FindItems(graphic, hue: hue, parentContainer: container);
 
                 foreach (Item i in result)
                 {
@@ -1384,6 +1485,16 @@ namespace ClassicUO.LegionScripting
         public void IgnoreObject(uint serial) => ignoreList.Add(serial);
 
         /// <summary>
+        /// Removes an item or mobile from your ignore list.
+        /// Example:
+        /// ```py
+        /// API.UnIgnoreObject(item)
+        /// ```
+        /// </summary>
+        /// <param name="serial">The item/mobile serial</param>
+        public void UnIgnoreObject(uint serial) => ignoreList = new ConcurrentBag<uint>(ignoreList.Where(s => s != serial));
+
+        /// <summary>
         /// Clears the ignore list. Allowing functions to see those items again.
         /// Example:
         /// ```py
@@ -1420,7 +1531,7 @@ namespace ClassicUO.LegionScripting
         /// <returns>true/false if a path was generated</returns>
         public bool Pathfind(int x, int y, int z = int.MinValue, int distance = 1, bool wait = false, int timeout = 10)
         {
-            var pathFindStatus = MainThreadQueue.InvokeOnMainThread
+            bool pathFindStatus = MainThreadQueue.InvokeOnMainThread
             (() =>
                 {
                     if (z == int.MinValue)
@@ -1436,18 +1547,26 @@ namespace ClassicUO.LegionScripting
             if (timeout > 30)
                 timeout = 30;
 
-            var expire = DateTime.Now.AddSeconds(timeout);
+            DateTime expire = DateTime.Now.AddSeconds(timeout);
 
-            while (MainThreadQueue.InvokeOnMainThread(() => World.Player.Pathfinder.AutoWalking))
+            while (MainThreadQueue.InvokeOnMainThread(() => World.Player.Pathfinder.AutoWalking || LongDistancePathfinder.IsPathfinding()))
             {
                 if (DateTime.Now >= expire)
                 {
-                    MainThreadQueue.InvokeOnMainThread(World.Player.Pathfinder.StopAutoWalk);
+                    MainThreadQueue.InvokeOnMainThread(() =>
+                    {
+                        World.Player.Pathfinder.StopAutoWalk();
+                        LongDistancePathfinder.StopPathfinding();
+                    });
                     return false;
                 }
             }
 
-            MainThreadQueue.InvokeOnMainThread(World.Player.Pathfinder.StopAutoWalk);
+            MainThreadQueue.InvokeOnMainThread(() =>
+            {
+                World.Player.Pathfinder.StopAutoWalk();
+                LongDistancePathfinder.StopPathfinding();
+            });
 
             return MainThreadQueue.InvokeOnMainThread(() => World.Player.DistanceFrom(new Vector2(x, y)) <= distance);
         }
@@ -1469,10 +1588,10 @@ namespace ClassicUO.LegionScripting
         public bool PathfindEntity(uint entity, int distance = 1, bool wait = false, int timeout = 10)
         {
             int x = 0, y = 0, z = 0;
-            var pathFindStatus = MainThreadQueue.InvokeOnMainThread
+            bool pathFindStatus = MainThreadQueue.InvokeOnMainThread
             (() =>
                 {
-                    var mob = World.Get(entity);
+                    Entity mob = World.Get(entity);
                     if (mob != null)
                     {
                         x = mob.X;
@@ -1491,19 +1610,25 @@ namespace ClassicUO.LegionScripting
             if (timeout > 30)
                 timeout = 30;
 
-            var expire = DateTime.Now.AddSeconds(timeout);
+            DateTime expire = DateTime.Now.AddSeconds(timeout);
 
-            while (MainThreadQueue.InvokeOnMainThread(() => World.Player.Pathfinder.AutoWalking))
+            while (MainThreadQueue.InvokeOnMainThread(() => World.Player.Pathfinder.AutoWalking || LongDistancePathfinder.IsPathfinding()))
             {
                 if (DateTime.Now >= expire)
                 {
-                    MainThreadQueue.InvokeOnMainThread(World.Player.Pathfinder.StopAutoWalk);
-                    return false;
+                    MainThreadQueue.InvokeOnMainThread(() =>
+                    {
+                        World.Player.Pathfinder.StopAutoWalk();
+                        LongDistancePathfinder.StopPathfinding();
+                    });                    return false;
                 }
             }
 
-            MainThreadQueue.InvokeOnMainThread(World.Player.Pathfinder.StopAutoWalk);
-
+            MainThreadQueue.InvokeOnMainThread(() =>
+            {
+                World.Player.Pathfinder.StopAutoWalk();
+                LongDistancePathfinder.StopPathfinding();
+            });
             return MainThreadQueue.InvokeOnMainThread(() => World.Player.DistanceFrom(new Vector2(x, y)) <= distance);
         }
 
@@ -1522,7 +1647,7 @@ namespace ClassicUO.LegionScripting
                 if (World == null || World.Player == null)
                     return false;
 
-                return World.Player.Pathfinder.AutoWalking;
+                return World.Player.Pathfinder.AutoWalking || LongDistancePathfinder.IsPathfinding();
             }
         );
 
@@ -1534,7 +1659,11 @@ namespace ClassicUO.LegionScripting
         ///   API.CancelPathfinding()
         /// ```
         /// </summary>
-        public void CancelPathfinding() => MainThreadQueue.InvokeOnMainThread(World.Player.Pathfinder.StopAutoWalk);
+        public void CancelPathfinding() => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            World?.Player?.Pathfinder?.StopAutoWalk();
+            LongDistancePathfinder.StopPathfinding();
+        });
 
         /// <summary>
         /// Attempt to build a path to a location.  This will fail with large distances.
@@ -1558,14 +1687,14 @@ namespace ClassicUO.LegionScripting
             if (z == int.MinValue)
                 z = World.Map.GetTileZ(x, y);
 
-            var path = World.Player.Pathfinder.GetPathTo(x, y, z, distance);
+            List<(int X, int Y, int Z)> path = World.Player.Pathfinder.GetPathTo(x, y, z, distance);
             if (path is null)
             {
                 return null;
             }
 
             var pythonList = new PythonList();
-            foreach (var p in path)
+            foreach ((int X, int Y, int Z) p in path)
             {
                 var tuple = new PythonTuple(new object[] { p.X, p.Y, p.Z });
                 pythonList.Add(tuple);
@@ -1600,7 +1729,10 @@ namespace ClassicUO.LegionScripting
         ///   API.CancelAutoFollow()
         /// ```
         /// </summary>
-        public void CancelAutoFollow() => MainThreadQueue.InvokeOnMainThread(() => ProfileManager.CurrentProfile.FollowingMode = false);
+        public void CancelAutoFollow() => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            if (ProfileManager.CurrentProfile != null) ProfileManager.CurrentProfile.FollowingMode = false;
+        });
 
         /// <summary>
         /// Run in a direction.
@@ -1673,9 +1805,9 @@ namespace ClassicUO.LegionScripting
                 if (World.Player.FindItemByLayer(Layer.Mount) != null)
                 {
                     if (skipQueue)
-                        GameActions.DoubleClick(World, World.Player);
+                        GameActions.DoubleClick(World, World.Player, true);
                     else
-                        GameActions.DoubleClickQueued(World.Player);
+                        GameActions.DoubleClickQueued(World.Player, true);
                 }
             }
         );
@@ -1696,9 +1828,9 @@ namespace ClassicUO.LegionScripting
                     serial = ProfileManager.CurrentProfile.SavedMountSerial;
 
                 if (skipQueue)
-                    GameActions.DoubleClick(World, serial);
+                    GameActions.DoubleClick(World, serial, true);
                 else
-                    GameActions.DoubleClickQueued(serial);
+                    GameActions.DoubleClickQueued(serial, true);
             }
         );
 
@@ -1724,7 +1856,7 @@ namespace ClassicUO.LegionScripting
         public bool WaitForTarget(string targetType = "any", double timeout = 5)
         {
             //Can't use Time.Ticks due to threading concerns
-            var expire = DateTime.UtcNow.AddSeconds(timeout);
+            DateTime expire = DateTime.UtcNow.AddSeconds(timeout);
 
 
             TargetType targetT = TargetType.Neutral;
@@ -1790,11 +1922,11 @@ namespace ClassicUO.LegionScripting
         ///   API.SysMsg("Targeted serial: " + str(target))
         /// ```
         /// </summary>
-        /// <param name="timeout">Mac duration to wait for them to target something.</param>
+        /// <param name="timeout">Max duration to wait for them to target something.</param>
         /// <returns>The serial of the object targeted</returns>
         public uint RequestTarget(double timeout = 5)
         {
-            var expire = DateTime.Now.AddSeconds(timeout);
+            DateTime expire = DateTime.Now.AddSeconds(timeout);
             MainThreadQueue.InvokeOnMainThread(() =>
             {
                 World.TargetManager.LastTargetInfo.Clear();
@@ -1841,8 +1973,12 @@ namespace ClassicUO.LegionScripting
         /// </example>
         public PyGameObject RequestAnyTarget(double timeout = 5)
         {
-            var expire = DateTime.Now.AddSeconds(timeout);
-            MainThreadQueue.InvokeOnMainThread(() => World.TargetManager.SetTargeting(CursorTarget.Internal, CursorType.Target, TargetType.Neutral));
+            DateTime expire = DateTime.Now.AddSeconds(timeout);
+            MainThreadQueue.InvokeOnMainThread(() =>
+            {
+                World.TargetManager.LastTargetInfo.Clear();
+                World.TargetManager.SetTargeting(CursorTarget.Internal, CursorType.Target, TargetType.Neutral);
+            });
 
             while (DateTime.Now < expire)
             {
@@ -1853,17 +1989,17 @@ namespace ClassicUO.LegionScripting
 
                 return MainThreadQueue.InvokeOnMainThread<PyGameObject>(() =>
                 {
-                    var info = World.TargetManager.LastTargetInfo;
+                    LastTargetInfo info = World.TargetManager.LastTargetInfo;
                     if (info.IsEntity)
                     {
                         if (SerialHelper.IsMobile(info.Serial))
                         {
-                            var mobile = World.Mobiles.Get(info.Serial);
+                            Mobile mobile = World.Mobiles.Get(info.Serial);
                             return mobile is null ? null : new PyMobile(mobile);
                         }
                         else
                         {
-                            var item = World.Items.Get(info.Serial);
+                            Item item = World.Items.Get(info.Serial);
                             return item is null ? null : new PyItem(item);
                         }
                     }
@@ -2023,15 +2159,12 @@ namespace ClassicUO.LegionScripting
                 case "b":
                     type = TargetType.Beneficial;
                     break;
-                case "neutral":
-                case "neut":
-                case "n":
                 default:
                     type = TargetType.Neutral;
                     break;
             }
 
-            TargetManager.SetAutoTarget(serial, type, CursorTarget.Object);
+            TargetManager.SetAutoTarget(serial, type);
         });
 
         /// <summary>
@@ -2111,7 +2244,9 @@ namespace ClassicUO.LegionScripting
                 {
                     if (World.Player.Skills[i].Name.ToLower().Contains(skill))
                     {
-                        World.Player.Skills[i].Lock = status;
+                        Skill skill = World.Player.Skills[i];
+                        skill.Lock = status;
+                        GameActions.ChangeSkillLockStatus((ushort)skill.Index, (byte)skill.Lock);
 
                         break;
                     }
@@ -2181,7 +2316,7 @@ namespace ClassicUO.LegionScripting
         {
             if (wait)
             {
-                var expire = DateTime.UtcNow.AddSeconds(timeout);
+                DateTime expire = DateTime.UtcNow.AddSeconds(timeout);
 
                 while (!MainThreadQueue.InvokeOnMainThread(() => World.OPL.Contains(serial)) && DateTime.UtcNow < expire)
                 {
@@ -2227,13 +2362,11 @@ namespace ClassicUO.LegionScripting
         public uint HasGump(uint ID = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread<uint>
         (() =>
             {
-                if (World.Player.HasGump && (World.Player.LastGumpID == ID || ID == uint.MaxValue))
+                if (World.Player != null && (World.Player.LastGumpID == ID || ID == uint.MaxValue))
                 {
-                    if(UIManager.GetGumpServer(World.Player.LastGumpID) is { IsDisposed:false })
-                        return World.Player.LastGumpID;
-
-                    //Gump doesn't exist, let's reset this to false
-                    World.Player.HasGump = false;
+                    Gump g = UIManager.GetGumpServer(ID == uint.MaxValue ? World.Player.LastGumpID : ID);
+                    if(g is { IsDisposed:false })
+                        return g.ServerSerial;
                 }
 
                 return 0;
@@ -2245,25 +2378,27 @@ namespace ClassicUO.LegionScripting
         /// Example:
         /// ```py
         /// API.ReplyGump(21)
+        /// API.ReplyGump(1, 0x555, [100])
         /// ```
         /// </summary>
         /// <param name="button">Button ID</param>
         /// <param name="gump">Gump ID, leave blank to reply to last gump</param>
+        /// <param name="switches">Optional for some gump responses</param>
         /// <returns>True if gump was found, false if not</returns>
-        public bool ReplyGump(int button, uint gump = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread
+        public bool ReplyGump(int button, uint gump = uint.MaxValue, IEnumerable<int> switches = null) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
+                if (World.Player == null)
+                    return false;
+
                 Gump g = UIManager.GetGumpServer(gump == uint.MaxValue ? World.Player.LastGumpID : gump);
 
-                if (g != null)
-                {
-                    GameActions.ReplyGump(World, g.LocalSerial, g.ServerSerial, button, new uint[0] { }, new Tuple<ushort, string>[0]);
-                    g.Dispose();
+                if (g == null) return false;
 
-                    return true;
-                }
+                GameActions.ReplyGump(World, g.LocalSerial, g.ServerSerial, button, switches == null ? [] : switches.ToUint().ToArray(), []);
+                g.Dispose();
 
-                return false;
+                return true;
             }
         );
 
@@ -2275,13 +2410,31 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <param name="ID">Gump ID</param>
-        public void CloseGump(uint ID = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread
+        public bool CloseGump(uint ID = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
-                uint gump = ID != uint.MaxValue ? ID : World.Player.LastGumpID;
-                UIManager.GetGumpServer(gump)?.Dispose();
+                if (World.Player == null || ID == 0) //0 Prevents weird behaviour closing system chat gump
+                    return false;
+
+                uint gumpId = ID != uint.MaxValue ? ID : World.Player.LastGumpID;
+                Gump gump = UIManager.GetGumpServer(gumpId);
+                return DisposeGump(gump);
             }
         );
+
+        private bool DisposeGump(Gump gump)
+        {
+            if (gump == null) return false;
+
+            if (gump.CanCloseWithRightClick)
+            {
+                gump.InvokeMouseCloseGumpWithRClick();
+                return true;
+            }
+
+            gump.Dispose();
+            return true;
+        }
 
         /// <summary>
         /// Configure how the next gump should be handled.
@@ -2369,6 +2522,9 @@ namespace ClassicUO.LegionScripting
         public bool GumpContains(string text, uint ID = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
+                if (World.Player == null)
+                    return false;
+
                 Gump g = UIManager.GetGumpServer(ID == uint.MaxValue ? World.Player.LastGumpID : ID);
 
                 if (g == null)
@@ -2403,6 +2559,9 @@ namespace ClassicUO.LegionScripting
         /// <returns></returns>
         public string GetGumpContents(uint ID = uint.MaxValue)
         {
+            if (World.Player == null)
+                return string.Empty;
+
             Gump g = UIManager.GetGumpServer(ID == uint.MaxValue ? World.Player.LastGumpID : ID);
 
             if (g == null)
@@ -2436,6 +2595,9 @@ namespace ClassicUO.LegionScripting
         public Gump GetGump(uint ID = uint.MaxValue) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
+                if (World.Player == null)
+                    return null;
+
                 Gump g = UIManager.GetGumpServer(ID == uint.MaxValue ? World.Player.LastGumpID : ID);
 
                 return g;
@@ -2473,7 +2635,10 @@ namespace ClassicUO.LegionScripting
         /// <returns></returns>
         public bool WaitForGump(uint ID = uint.MaxValue, double delay = 5)
         {
-            var expire = DateTime.UtcNow.AddSeconds(delay);
+            if (World.Player == null)
+                return false;
+
+            DateTime expire = DateTime.UtcNow.AddSeconds(delay);
 
             if (ID == uint.MaxValue)
                 ID = World.Player.LastGumpID;
@@ -2488,6 +2653,21 @@ namespace ClassicUO.LegionScripting
         }
 
         /// <summary>
+        /// Close all menu and context menus open.
+        /// </summary>
+        public void CloseContextMenus() => MainThreadQueue.InvokeOnMainThread(() =>
+        {
+            UIManager.ContextMenu?.Dispose();
+
+            MenuGump mg = UIManager.GetGump<MenuGump>();
+            while (mg != null)
+            {
+                mg.Dispose();
+                mg = UIManager.GetGump<MenuGump>();
+            }
+        });
+
+        /// <summary>
         /// Toggle flying if you are a gargoyle.
         /// Example:
         /// ```py
@@ -2497,7 +2677,7 @@ namespace ClassicUO.LegionScripting
         public void ToggleFly() => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
-                if (World.Player.Race == RaceType.GARGOYLE)
+                if (World.Player != null && World.Player.Race == RaceType.GARGOYLE)
                     AsyncNetClient.Socket.Send_ToggleGargoyleFlying();
             }
         );
@@ -2537,7 +2717,7 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <returns>true/false</returns>
-        public bool PrimaryAbilityActive() => ((byte)World.Player.PrimaryAbility & 0x80) != 0;
+        public bool PrimaryAbilityActive() => World.Player != null && ((byte)World.Player.PrimaryAbility & 0x80) != 0;
 
         /// <summary>
         /// Check if your secondary ability is active.
@@ -2548,7 +2728,21 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <returns>true/false</returns>
-        public bool SecondaryAbilityActive() => ((byte)World.Player.SecondaryAbility & 0x80) != 0;
+        public bool SecondaryAbilityActive() => World.Player != null && ((byte)World.Player.SecondaryAbility & 0x80) != 0;
+
+        /// <summary>
+        /// Gets your currently available ability names.
+        ///
+        /// The full list of known abilities can be obtained via the `KnownAbilityNames` API
+        /// </summary>
+        /// <returns>The returned array will be [PrimaryAbility, SecondaryAbility] or an empty array if no ability is available</returns>
+        public string[] CurrentAbilityNames() => World.Player != null?[Enum.GetName(World.Player.PrimaryAbility), Enum.GetName(World.Player.SecondaryAbility)] : [];
+
+        /// <summary>
+        /// Gets an array of all known ability names
+        /// </summary>
+        /// <returns>A list of all known ability names, as defined by the `Ability` enumeration</returns>
+        public string[] KnownAbilityNames() => Enum.GetNames<Ability>();
 
         /// <summary>
         /// Check if your journal contains a message.
@@ -2565,7 +2759,7 @@ namespace ClassicUO.LegionScripting
             if (string.IsNullOrEmpty(msg))
                 return false;
 
-            foreach (var je in JournalEntries.ToArray())
+            foreach (PyJournalEntry je in JournalEntries.ToArray())
             {
                 if (je.Disposed) continue;
 
@@ -2588,6 +2782,70 @@ namespace ClassicUO.LegionScripting
         }
 
         /// <summary>
+        /// Clear your sound log (This is specific for each script).
+        /// Example:
+        /// ```py
+        /// API.ClearSoundLog()
+        /// ```
+        /// </summary>
+        public void ClearSoundLog()
+        {
+            while (SoundEntries.TryDequeue(out _))
+            {
+            }
+        }
+
+
+        /// <summary>
+        /// Check if the sound log contains a given sound and retrieves it.
+        /// Example:
+        /// ```py
+        /// if API.CheckSoundLog(0x13E):
+        ///   API.SysMsg("Chopped wood!")
+        /// ```
+        /// </summary>
+        /// <param name="idx">The sound effect ID to check for.</param>
+        /// <returns>Sound effect meta information if found, None otherwise</returns>
+        public PySoundEntry CheckSoundLog(int idx)
+        {
+            foreach (PySoundEntry se in SoundEntries.Reverse())
+            {
+                if (se.ID == idx)
+                    return se;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Get all the sound logs of the last X seconds.
+        /// Example:
+        /// ```py
+        /// list = API.GetSoundLog(30)
+        /// if list:
+        ///   for entry in list:
+        ///     entry.ID # Do something with this
+        /// ```
+        /// </summary>
+        /// <param name="seconds"></param>
+        /// <returns>A list of SoundEntry's</returns>
+        public PythonList GetSoundLog(double seconds)
+        {
+            var entries = new PythonList();
+
+            DateTime cutoff = DateTime.Now - TimeSpan.FromSeconds(seconds);
+
+            foreach (PySoundEntry je in SoundEntries)
+            {
+                if (je.Time < cutoff)
+                    continue;
+
+                entries.Add(je);
+            }
+
+            return entries;
+        }
+
+        /// <summary>
         /// Check if the journal contains *any* of the strings in this list.
         /// Can be regex, prepend your msgs with $
         /// Example:
@@ -2604,11 +2862,11 @@ namespace ClassicUO.LegionScripting
             if (msgs == null || msgs.Count == 0)
                 return false;
 
-            foreach (var je in JournalEntries.ToArray())
+            foreach (PyJournalEntry je in JournalEntries.ToArray())
             {
                 if (je.Disposed) continue;
 
-                foreach (var msg in msgs)
+                foreach (string msg in msgs)
                 {
                     if (msg.StartsWith("$") && Regex.IsMatch(je.Text, msg.Substring(1)))
                     {
@@ -2645,13 +2903,13 @@ namespace ClassicUO.LegionScripting
         /// <returns>A list of JournalEntry's</returns>
         public PythonList GetJournalEntries(double seconds, string matchingText = "")
         {
-            PythonList entries = new PythonList();
+            var entries = new PythonList();
 
-            DateTime cutoff = DateTime.UtcNow - TimeSpan.FromSeconds(seconds);
+            DateTime cutoff = DateTime.Now - TimeSpan.FromSeconds(seconds);
 
             bool checkMatches = !string.IsNullOrEmpty(matchingText);
 
-            foreach (var je in JournalEntries)
+            foreach (PyJournalEntry je in JournalEntries)
             {
                 if (je.Time < cutoff || je.Disposed)
                     continue;
@@ -2702,7 +2960,7 @@ namespace ClassicUO.LegionScripting
             {
                 ConcurrentQueue<PyJournalEntry> newQueue = new();
 
-                foreach (var je in JournalEntries.ToArray())
+                foreach (PyJournalEntry je in JournalEntries.ToArray())
                 {
                     if (matchingEntries.StartsWith("$") && RegexHelper.GetRegex(matchingEntries.Substring(1)).IsMatch(je.Text))
                     {
@@ -2755,7 +3013,7 @@ namespace ClassicUO.LegionScripting
             MainThreadQueue.InvokeOnMainThread
             (() =>
                 {
-                    if (LegionScripting.PyThreads.TryGetValue(t, out var s))
+                    if (LegionScripting.PyThreads.TryGetValue(t, out ScriptFile s))
                         LegionScripting.StopScript(s);
                 }
             );
@@ -2824,7 +3082,7 @@ namespace ClassicUO.LegionScripting
                 Found = 0;
                 uint m = Utility.FindNearestCheckPythonIgnore((ScanTypeObject)scanType, this);
 
-                var e = World.Get(m);
+                Entity e = World.Get(m);
 
                 if (e != null && e.Distance <= maxDistance)
                 {
@@ -2851,27 +3109,34 @@ namespace ClassicUO.LegionScripting
         /// <param name="notoriety">List of notorieties</param>
         /// <param name="maxDistance"></param>
         /// <returns></returns>
-        public PyMobile NearestMobile(IList<Notoriety> notoriety, int maxDistance = 10) => MainThreadQueue.InvokeOnMainThread
-        (() =>
-            {
-                Found = 0;
-                if (notoriety == null || notoriety.Count == 0)
-                    return null;
+        public PyMobile NearestMobile(IList<Notoriety> notoriety, int maxDistance = 10)
+        {
+            Found = 0;
 
-                var mob = World.Mobiles.Values.Where
-                (m => !m.IsDestroyed && !m.IsDead && m.Serial != World.Player.Serial && notoriety.Contains
-                     ((Notoriety)(byte)m.NotorietyFlag) && m.Distance <= maxDistance && !OnIgnoreList(m)
-                ).OrderBy(m => m.Distance).FirstOrDefault();
-
-                if (mob != null)
-                {
-                    Found = mob.Serial;
-                    return new PyMobile(mob);
-                }
-
+            if (notoriety == null || notoriety.Count == 0)
                 return null;
-            }
-        );
+
+            // IronPython can yield a mixed list - there's no guarantee the values are actually Notoriety
+            Notoriety[] requestedNotoriety = Utility.ConvertNotorietyOrThrow(notoriety);
+
+            return MainThreadQueue.BubblingInvokeOnMainThread
+            (() =>
+                {
+                    Mobile mob = World.Mobiles.Values.Where
+                    (m => !m.IsDestroyed && !m.IsDead && m.Serial != World.Player.Serial && requestedNotoriety.Contains
+                            ((Notoriety)(byte)m.NotorietyFlag) && m.Distance <= maxDistance && !OnIgnoreList(m)
+                    ).OrderBy(m => m.Distance).FirstOrDefault();
+
+                    if (mob != null)
+                    {
+                        Found = mob.Serial;
+                        return new PyMobile(mob);
+                    }
+
+                    return null;
+                }
+            );
+        }
 
         /// <summary>
         /// Get the nearest corpse within a distance.
@@ -2889,7 +3154,7 @@ namespace ClassicUO.LegionScripting
         public PyItem NearestCorpse(int distance = 3) => MainThreadQueue.InvokeOnMainThread(() =>
         {
             Found = 0;
-            var c = Utility.FindNearestCorpsePython(distance, this);
+            Item c = Utility.FindNearestCorpsePython(distance, this);
 
             if (c != null)
             {
@@ -2914,14 +3179,16 @@ namespace ClassicUO.LegionScripting
         /// <param name="notoriety">List of notorieties</param>
         /// <param name="maxDistance"></param>
         /// <returns></returns>
-        public PyMobile[] NearestMobiles(IList<Notoriety> notoriety, int maxDistance = 10) => MainThreadQueue.InvokeOnMainThread
+        public PyMobile[] NearestMobiles(IList<Notoriety> notoriety, int maxDistance = 10) => MainThreadQueue.BubblingInvokeOnMainThread
         (() =>
             {
                 if (notoriety == null || notoriety.Count == 0)
                     return null;
 
-                var list = World.Mobiles.Values.Where
-                (m => !m.IsDestroyed && !m.IsDead && m.Serial != World.Player.Serial && notoriety.Contains
+                Notoriety[] requestedNotoriety = Utility.ConvertNotorietyOrThrow(notoriety);
+
+                Mobile[] list = World.Mobiles.Values.Where
+                (m => !m.IsDestroyed && !m.IsDead && m.Serial != World.Player.Serial && requestedNotoriety.Contains
                      ((Notoriety)(byte)m.NotorietyFlag) && m.Distance <= maxDistance && !OnIgnoreList(m)
                 ).OrderBy(m => m.Distance).ToArray();
 
@@ -2946,7 +3213,7 @@ namespace ClassicUO.LegionScripting
         {
             Found = 0;
 
-            var mob = World.Mobiles.Get(serial);
+            Mobile mob = World.Mobiles.Get(serial);
 
             if (mob != null)
             {
@@ -2975,9 +3242,9 @@ namespace ClassicUO.LegionScripting
         /// <param name="distance">Optional maximum distance from player</param>
         /// <param name="notoriety">Optional list of notoriety flags to filter by</param>
         /// <returns></returns>
-        public PyMobile[] GetAllMobiles(ushort? graphic = null, int? distance = null, IList<Notoriety> notoriety = null) => MainThreadQueue.InvokeOnMainThread(() =>
+        public PyMobile[] GetAllMobiles(ushort? graphic = null, int? distance = null, IList<Notoriety> notoriety = null) => MainThreadQueue.BubblingInvokeOnMainThread(() =>
         {
-            var mobiles = World.Mobiles.Values.AsEnumerable();
+            IEnumerable<Mobile> mobiles = World.Mobiles.Values.AsEnumerable();
 
             if (graphic.HasValue)
                 mobiles = mobiles.Where(m => m.Graphic == graphic.Value);
@@ -2986,7 +3253,10 @@ namespace ClassicUO.LegionScripting
                 mobiles = mobiles.Where(m => m.Distance <= distance.Value);
 
             if (notoriety != null && notoriety.Count > 0)
-                mobiles = mobiles.Where(m => notoriety.Contains((Notoriety)(byte)m.NotorietyFlag));
+            {
+                Notoriety[] requestedNotoriety = Utility.ConvertNotorietyOrThrow(notoriety);
+                mobiles = mobiles.Where(m => requestedNotoriety.Contains((Notoriety)(byte)m.NotorietyFlag));
+            }
 
             return mobiles.Select(m => new PyMobile(m)).ToArray();
         });
@@ -3024,11 +3294,11 @@ namespace ClassicUO.LegionScripting
 
             if (World.Map is null) return new List<PyStatic>();
 
-            var chunk = World.Map.GetChunk(x, y, false);
+            Game.Map.Chunk chunk = World.Map.GetChunk(x, y, false);
 
             if (chunk != null)
             {
-                var obj = chunk.GetHeadObject(x % 8, y % 8);
+                GameObject obj = chunk.GetHeadObject(x % 8, y % 8);
 
                 while (obj != null)
                 {
@@ -3076,11 +3346,11 @@ namespace ClassicUO.LegionScripting
             {
                 for (int y = minY; y <= maxY; y++)
                 {
-                    var chunk = World.Map.GetChunk(x, y, false);
+                    Game.Map.Chunk chunk = World.Map.GetChunk(x, y, false);
 
                     if (chunk != null)
                     {
-                        var obj = chunk.GetHeadObject(x % 8, y % 8);
+                        GameObject obj = chunk.GetHeadObject(x % 8, y % 8);
 
                         while (obj != null)
                         {
@@ -3119,10 +3389,10 @@ namespace ClassicUO.LegionScripting
             // Check server-side houses for Multi components
             if (World.HouseManager != null)
             {
-                foreach (var house in World.HouseManager.Houses)
+                foreach (House house in World.HouseManager.Houses)
                 {
-                    var houseMultis = house.GetMultiAt(x, y);
-                    foreach (var houseMulti in houseMultis)
+                    IEnumerable<Multi> houseMultis = house.GetMultiAt(x, y);
+                    foreach (Multi houseMulti in houseMultis)
                     {
                         multis.Add(new PyMulti(houseMulti));
                     }
@@ -3163,14 +3433,14 @@ namespace ClassicUO.LegionScripting
             // Check server-side houses for Multi components in the area
             if (World.HouseManager != null)
             {
-                foreach (var house in World.HouseManager.Houses)
+                foreach (House house in World.HouseManager.Houses)
                 {
                     for (int x = minX; x <= maxX; x++)
                     {
                         for (int y = minY; y <= maxY; y++)
                         {
-                            var houseMultis = house.GetMultiAt(x, y);
-                            foreach (var houseMulti in houseMultis)
+                            IEnumerable<Multi> houseMultis = house.GetMultiAt(x, y);
+                            foreach (Multi houseMulti in houseMultis)
                             {
                                 multis.Add(new PyMulti(houseMulti));
                             }
@@ -3209,7 +3479,7 @@ namespace ClassicUO.LegionScripting
         /// <returns>True if the friend was added successfully, false if already exists or invalid</returns>
         public bool AddFriend(uint serial) => MainThreadQueue.InvokeOnMainThread(() =>
         {
-            var mobile = World.Mobiles.Get(serial);
+            Mobile mobile = World.Mobiles.Get(serial);
             return mobile != null && FriendsListManager.Instance.AddFriend(mobile);
         });
 
@@ -3238,516 +3508,109 @@ namespace ClassicUO.LegionScripting
 
         #endregion
 
-        #region Gumps
+        #region Party
 
         /// <summary>
-        /// Get a blank gump.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// g.Add(API.CreateGumpLabel("Hello World!"))
-        /// API.AddGump(g)
-        /// ```
+        /// Gets a list of serials for all current party members, excluding yourself.
+        ///
+        ///
+        /// Note that members may not always have an associated Mobile.
         /// </summary>
-        /// <param name="acceptMouseInput">Allow clicking the gump</param>
-        /// <param name="canMove">Allow the player to move this gump</param>
-        /// <param name="keepOpen">If true, the gump won't be closed if the script stops. Otherwise, it will be closed when the script is stopped. Defaults to false.</param>
-        /// <returns>A new, empty gump</returns>
-        public PyBaseGump CreateGump(bool acceptMouseInput = true, bool canMove = true, bool keepOpen = false)
+        /// <returns>A list of party member serials</returns>
+        public PythonList GetPartyMemberSerials() => MainThreadQueue.InvokeOnMainThread(() =>
         {
-            var g = new Gump(World, 0, 0)
+            PythonList members = [];
+            foreach (PartyMember member in World?.Party?.Members ?? [])
             {
-                AcceptMouseInput = acceptMouseInput,
-                CanMove = canMove,
-                WantUpdateSize = true
-            };
-
-            PyBaseGump pyGump = new(g);
-
-            if (!keepOpen)
-                gumps.Add(g);
-
-            return pyGump;
-        }
-
-        /// <summary>
-        /// Add a gump to the players screen.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// g.Add(API.CreateGumpLabel("Hello World!"))
-        /// API.AddGump(g)
-        /// ```
-        /// </summary>
-        /// <param name="g">The gump to add</param>
-        public void AddGump(object g) => MainThreadQueue.InvokeOnMainThread(() =>
-        {
-            if (g is Gump gump)
-                UIManager.Add(gump);
-
-            if (g is IPyGump { Gump: not null } pyGump)
-                UIManager.Add(pyGump.Gump);
-        });
-
-        /// <summary>
-        /// Create a checkbox for gumps.
-        /// /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// cb = API.CreateGumpCheckbox("Check me?!")
-        /// g.Add(cb)
-        /// API.AddGump(g)
-        ///
-        /// API.SysMsg("Checkbox checked: " + str(cb.IsChecked))
-        /// ```
-        /// </summary>
-        /// <param name="text">Optional text label</param>
-        /// <param name="hue">Optional hue</param>
-        /// <param name="isChecked">Default false, set to true if you want this checkbox checked on creation</param>
-        /// <returns>The checkbox</returns>
-        public PyCheckbox CreateGumpCheckbox(string text = "", ushort hue = 0, bool isChecked = false) =>
-            new PyCheckbox(new Checkbox(0x00D2, 0x00D3, text, color: hue) { CanMove = true, IsChecked = isChecked }
-            );
-
-        /// <summary>
-        /// Create a label for a gump.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// g.Add(API.CreateGumpLabel("Hello World!"))
-        /// API.AddGump(g)
-        /// ```
-        /// </summary>
-        /// <param name="text">The text</param>
-        /// <param name="hue">The hue of the text</param>
-        /// <returns></returns>
-        public Label CreateGumpLabel(string text, ushort hue = 996) => new Label(text, true, hue)
-        {
-            CanMove = true
-        };
-
-        /// <summary>
-        /// Get a transparent color box for gumps.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// cb = API.CreateGumpColorBox(0.5, "#000000")
-        /// cb.SetWidth(200)
-        /// cb.SetHeight(200)
-        /// g.Add(cb)
-        /// API.AddGump(g)
-        /// ```
-        /// </summary>
-        /// <param name="opacity">0.5 = 50%</param>
-        /// <param name="color">Html color code like #000000</param>
-        /// <returns></returns>
-        public AlphaBlendControl CreateGumpColorBox(float opacity = 0.7f, string color = "#000000")
-        {
-            AlphaBlendControl bc = new AlphaBlendControl(opacity);
-            bc.BaseColor = Utility.GetColorFromHex(color);
-
-            return bc;
-        }
-
-        /// <summary>
-        /// Create a picture of an item.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// g.Add(API.CreateGumpItemPic(0x0E78, 50, 50))
-        /// API.AddGump(g)
-        /// ```
-        /// </summary>
-        /// <param name="graphic"></param>
-        /// <param name="width"></param>
-        /// <param name="height"></param>
-        /// <returns></returns>
-        public ResizableStaticPic CreateGumpItemPic(uint graphic, int width, int height)
-        {
-            ResizableStaticPic pic = new ResizableStaticPic(graphic, width, height)
-            {
-                AcceptMouseInput = false
-            };
-
-            return pic;
-        }
-
-        /// <summary>
-        /// Create a button for gumps.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// button = API.CreateGumpButton("Click Me!")
-        /// g.Add(button)
-        /// API.AddGump(g)
-        ///
-        /// while True:
-        ///   API.SysMsg("Button currently clicked?: " + str(button.IsClicked))
-        ///   API.SysMsg("Button clicked since last check?: " + str(button.HasBeenClicked()))
-        ///   API.Pause(0.2)
-        /// ```
-        /// </summary>
-        /// <param name="text"></param>
-        /// <param name="hue"></param>
-        /// <param name="normal">Graphic when not clicked or hovering</param>
-        /// <param name="pressed">Graphic when pressed</param>
-        /// <param name="hover">Graphic on hover</param>
-        /// <returns></returns>
-        public Button CreateGumpButton(string text = "", ushort hue = 996, ushort normal = 0x00EF, ushort pressed = 0x00F0, ushort hover = 0x00EE)
-        {
-            Button b = new Button(0, normal, pressed, hover, caption: text, normalHue: hue, hoverHue: hue);
-
-            return b;
-        }
-
-        /// <summary>
-        /// Create a simple button, does not use graphics.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// button = API.CreateSimpleButton("Click Me!", 100, 20)
-        /// g.Add(button)
-        /// API.AddGump(g)
-        /// ```
-        /// </summary>
-        /// <param name="text"></param>
-        /// <param name="width"></param>
-        /// <param name="height"></param>
-        /// <returns></returns>
-        public NiceButton CreateSimpleButton(string text, int width, int height)
-        {
-            NiceButton b = new(0, 0, width, height, ButtonAction.Default, text);
-            b.AlwaysShowBackground = true;
-
-            return b;
-        }
-
-        /// <summary>
-        /// Create a radio button for gumps, use group numbers to only allow one item to be checked at a time.
-        /// Example:
-        /// ```py
-        /// g = API.CreateGump()
-        /// g.SetRect(100, 100, 200, 200)
-        /// rb = API.CreateGumpRadioButton("Click Me!", 1)
-        /// g.Add(rb)
-        /// API.AddGump(g)
-        /// API.SysMsg("Radio button checked?: " + str(rb.IsChecked))
-        /// ```
-        /// </summary>
-        /// <param name="text">Optional text</param>
-        /// <param name="group">Group ID</param>
-        /// <param name="inactive">Unchecked graphic</param>
-        /// <param name="active">Checked graphic</param>
-        /// <param name="hue">Text color</param>
-        /// <param name="isChecked">Defaults false, set to true if you want this button checked by default.</param>
-        /// <returns></returns>
-        public RadioButton CreateGumpRadioButton(string text = "", int group = 0, ushort inactive = 0x00D0, ushort active = 0x00D1, ushort hue = 0xFFFF, bool isChecked = false)
-        {
-            RadioButton rb = new RadioButton(group, inactive, active, text, color: hue);
-            rb.IsChecked = isChecked;
-            return rb;
-        }
-
-        /// <summary>
-        /// Create a text area control.
-        /// Example:
-        /// ```py
-        /// w = 500
-        /// h = 600
-        ///
-        /// gump = API.CreateGump(True, True)
-        /// gump.SetWidth(w)
-        /// gump.SetHeight(h)
-        /// gump.CenterXInViewPort()
-        /// gump.CenterYInViewPort()
-        ///
-        /// bg = API.CreateGumpColorBox(0.7, "#D4202020")
-        /// bg.SetWidth(w)
-        /// bg.SetHeight(h)
-        ///
-        /// gump.Add(bg)
-        ///
-        /// textbox = API.CreateGumpTextBox("Text example", w, h, True)
-        ///
-        /// gump.Add(textbox)
-        ///
-        /// API.AddGump(gump)
-        /// ```
-        /// </summary>
-        /// <param name="text"></param>
-        /// <param name="width"></param>
-        /// <param name="height"></param>
-        /// <param name="multiline"></param>
-        /// <returns></returns>
-        public TTFTextInputField CreateGumpTextBox(string text = "", int width = 200, int height = 30, bool multiline = false)
-        {
-            return new TTFTextInputField(width, height, text: text, multiline: multiline, convertHtmlColors: false)
-            {
-                CanMove = true
-            };
-        }
-
-        /// <summary>
-        /// Create a TTF label with advanced options.
-        /// Example:
-        /// ```py
-        /// gump = API.CreateGump()
-        /// gump.SetRect(100, 100, 200, 200)
-        ///
-        /// ttflabel = API.CreateGumpTTFLabel("Example label", 25, "#F100DD", "alagard")
-        /// ttflabel.SetRect(10, 10, 180, 30)
-        /// gump.Add(ttflabel)
-        ///
-        /// API.AddGump(gump) #Add the gump to the players screen
-        /// ```
-        /// </summary>
-        /// <param name="text"></param>
-        /// <param name="size">Font size</param>
-        /// <param name="color">Hex color: #FFFFFF. Must begin with #.</param>
-        /// <param name="font">Must have the font installed in TazUO</param>
-        /// <param name="aligned">left/center/right. Must set a max width for this to work.</param>
-        /// <param name="maxWidth">Max width before going to the next line</param>
-        /// <param name="applyStroke">Uses players stroke settings, this turns it on or off</param>
-        /// <returns></returns>
-        public TextBox CreateGumpTTFLabel
-            (string text, float size, string color = "#FFFFFF", string font = TrueTypeLoader.EMBEDDED_FONT, string aligned = "left", int maxWidth = 0, bool applyStroke = false)
-        {
-            var opts = TextBox.RTLOptions.Default();
-
-            switch (aligned.ToLower())
-            {
-                case "left": opts.Align = TextHorizontalAlignment.Left; break;
-
-                case "middle":
-                case "center": opts.Align = TextHorizontalAlignment.Center; break;
-
-                case "right": opts.Align = TextHorizontalAlignment.Right; break;
+                if (member != null && member.Serial != 0 && member.Serial != World?.Player?.Serial)
+                    members.Add(member.Serial);
             }
 
-            if (applyStroke)
-                opts.StrokeEffect = true;
+            return members;
+        });
 
-            if (maxWidth > 0)
-                opts.Width = maxWidth;
+        #endregion
 
-            return TextBox.GetOne(text, font, size, Utility.GetColorFromHex(color), opts);
-        }
-
+        #region Gumps
         /// <summary>
-        /// Create a progress bar. Can be updated as needed with `bar.SetProgress(current, max)`.
-        /// Example:
-        /// ```py
-        /// gump = API.CreateGump()
-        /// gump.SetRect(100, 100, 400, 200)
-        ///
-        /// pb = API.CreateGumpSimpleProgressBar(400, 200)
-        /// gump.Add(pb)
-        ///
-        /// API.AddGump(gump)
-        ///
-        /// cur = 0
-        /// max = 100
-        ///
-        /// while True:
-        ///   pb.SetProgress(cur, max)
-        ///   if cur >= max:
-        ///   break
-        ///   cur += 1
-        ///   API.Pause(0.5)
-        /// ```
+        /// Use API.Gumps.CreateGump instead
         /// </summary>
-        /// <param name="width">The width of the bar</param>
-        /// <param name="height">The height of the bar</param>
-        /// <param name="backgroundColor">The background color(Hex color like #616161)</param>
-        /// <param name="foregroundColor">The foreground color(Hex color like #212121)</param>
-        /// <param name="value">The current value, for example 70</param>
-        /// <param name="max">The max value(or what would be 100%), for example 100</param>
-        /// <returns></returns>
-        public SimpleProgressBar CreateGumpSimpleProgressBar
+        public PyBaseGump CreateGump(bool acceptMouseInput = true, bool canMove = true, bool keepOpen = false) => Gumps.CreateGump(acceptMouseInput, canMove, keepOpen);
+        /// <summary>
+        /// Use API.Gumps.AddGump instead
+        /// </summary>
+        public void AddGump(object g) => Gumps.AddGump(g);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpCheckbox instead.
+        /// </summary>
+        public PyCheckbox CreateGumpCheckbox(string text = "", ushort hue = 0, bool isChecked = false) => Gumps.CreateGumpCheckbox(text, hue, isChecked);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpLabel instead.
+        /// </summary>
+        public PyLabel CreateGumpLabel(string text, ushort hue = 996) => Gumps.CreateGumpLabel(text, hue);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpColorBox instead.
+        /// </summary>
+        public PyAlphaBlendControl CreateGumpColorBox(float opacity = 0.7f, string color = "#000000") => Gumps.CreateGumpColorBox(opacity, color);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpItemPic instead.
+        /// </summary>
+        public PyResizableStaticPic CreateGumpItemPic(uint graphic, int width, int height) => Gumps.CreateGumpItemPic(graphic, width, height);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpButton instead.
+        /// </summary>
+        public PyButton CreateGumpButton(string text = "", ushort hue = 996, ushort normal = 0x00EF, ushort pressed = 0x00F0, ushort hover = 0x00EE)
+            => Gumps.CreateGumpButton(text, hue, normal, pressed, hover);
+        /// <summary>
+        /// Use API.Gumps.CreateSimpleButton instead.
+        /// </summary>
+        public PyNiceButton CreateSimpleButton(string text, int width, int height) => Gumps.CreateSimpleButton(text, width, height);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpRadioButton instead.
+        /// </summary>
+        public PyRadioButton CreateGumpRadioButton(string text = "", int group = 0, ushort inactive = 0x00D0, ushort active = 0x00D1, ushort hue = 0xFFFF, bool isChecked = false)
+            => Gumps.CreateGumpRadioButton(text, group, inactive, active, hue, isChecked);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpTextBox instead.
+        /// </summary>
+        public PyTTFTextInputField CreateGumpTextBox(string text = "", int width = 200, int height = 30, bool multiline = false)
+            => Gumps.CreateGumpTextBox(text, width, height, multiline);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpTTFLabel instead.
+        /// </summary>
+        public PyTextBox CreateGumpTTFLabel
+            (string text, float size, string color = "#FFFFFF", string font = TrueTypeLoader.EMBEDDED_FONT, string aligned = "left", int maxWidth = 0, bool applyStroke = false)
+            => Gumps.CreateGumpTTFLabel(text, size, color, font, aligned, maxWidth, applyStroke);
+        /// <summary>
+        /// Use API.Gumps.CreateGumpSimpleProgressBar instead.
+        /// </summary>
+        public PySimpleProgressBar CreateGumpSimpleProgressBar
             (int width, int height, string backgroundColor = "#616161", string foregroundColor = "#212121", int value = 100, int max = 100)
-        {
-            SimpleProgressBar bar = new(backgroundColor, foregroundColor, width, height);
-            bar.SetProgress(value, max);
-
-            return bar;
-        }
-
+            => Gumps.CreateGumpSimpleProgressBar(width, height, backgroundColor, foregroundColor, value, max);
         /// <summary>
-        /// Create a scrolling area, add and position controls to it directly.
-        /// Example:
-        /// ```py
-        /// sa = API.CreateGumpScrollArea(0, 60, 200, 140)
-        /// gump.Add(sa)
-        ///
-        /// for i in range(10):
-        ///     label = API.CreateGumpTTFLabel(f"Label {i + 1}", 20, "#FFFFFF", "alagard")
-        ///     label.SetRect(5, i * 20, 180, 20)
-        ///     sa.Add(label)
-        /// ```
+        /// Use API.Gumps.CreateGumpScrollArea instead.
         /// </summary>
-        /// <param name="x"></param>
-        /// <param name="y"></param>
-        /// <param name="width"></param>
-        /// <param name="height"></param>
-        /// <returns></returns>
-        public PyScrollArea CreateGumpScrollArea(int x, int y, int width, int height)
-        {
-            return new PyScrollArea(new ScrollArea(x, y, width, height, true));
-        }
-
+        public PyScrollArea CreateGumpScrollArea(int x, int y, int width, int height) => Gumps.CreateGumpScrollArea(x, y, width, height);
         /// <summary>
-        /// Create a gump pic(Use this for gump art, not item art)
-        /// Example:
-        /// ```py
-        /// gumpPic = API.CreateGumpPic(0xafb)
-        /// gump.Add(gumpPic)
+        /// Use API.Gumps.CreateGumpPic instead.
         /// </summary>
-        /// <param name="graphic"></param>
-        /// <param name="x"></param>
-        /// <param name="y"></param>
-        /// <param name="hue"></param>
-        /// <returns></returns>
-        public GumpPic CreateGumpPic(ushort graphic, int x = 0, int y = 0, ushort hue = 0)
-        {
-            return new GumpPic(x, y, graphic, hue);
-        }
-
+        public PyGumpPic CreateGumpPic(ushort graphic, int x = 0, int y = 0, ushort hue = 0) => Gumps.CreateGumpPic(graphic, x, y, hue);
         /// <summary>
-        /// Creates a dropdown control (combobox) with the specified width and items.
+        /// Use API.Gumps.CreateDropDown instead.
         /// </summary>
-        /// <param name="width">The width of the dropdown control</param>
-        /// <param name="items">Array of strings to display as dropdown options</param>
-        /// <param name="selectedIndex">The initially selected item index (default: 0)</param>
-        /// <returns>A PyControlDropDown wrapper containing the combobox control</returns>
-        public PyControlDropDown CreateDropDown(int width, string[] items, int selectedIndex = 0)
-        {
-            return new PyControlDropDown(new Combobox(0, 0, width, items, selectedIndex));
-        }
-
+        public PyControlDropDown CreateDropDown(int width, IList<string> items, int selectedIndex = 0) => Gumps.CreateDropDown(width, items, selectedIndex);
         /// <summary>
-        /// Creates a modern nine-slice gump using ModernUIConstants for consistent styling.
-        /// The gump uses the standard modern UI panel texture and border size internally.
+        /// Use API.Gumps.CreateModernGump instead.
         /// </summary>
-        /// <param name="x">X position</param>
-        /// <param name="y">Y position</param>
-        /// <param name="width">Initial width</param>
-        /// <param name="height">Initial height</param>
-        /// <param name="resizable">Whether the gump can be resized by dragging corners (default: true)</param>
-        /// <param name="minWidth">Minimum width (default: 50)</param>
-        /// <param name="minHeight">Minimum height (default: 50)</param>
-        /// <param name="onResized">Optional callback function called when the gump is resized</param>
-        /// <returns>A PyNineSliceGump wrapper containing the nine-slice gump control</returns>
-        public PyNineSliceGump CreateModernGump(int x, int y, int width, int height, bool resizable = true, int minWidth = 50, int minHeight = 50, object onResized = null)
-        {
-            return new PyNineSliceGump(this, x, y, width, height, resizable, minWidth, minHeight, onResized);
-        }
-
+        public PyNineSliceGump CreateModernGump(int x, int y, int width, int height, bool resizable = true, int minWidth = 50, int minHeight = 50, object onResized = null) => new PyNineSliceGump(this, x, y, width, height, resizable, minWidth, minHeight, onResized);
         /// <summary>
-        /// Add an onClick callback to a control.
-        /// Example:
-        /// ```py
-        /// def myfunc:
-        ///   API.SysMsg("Something clicked!")
-        /// bg = API.CreateGumpColorBox(0.7, "#D4202020")
-        /// API.AddControlOnClick(bg, myfunc)
-        /// while True:
-        ///   API.ProcessCallbacks()
-        /// ```
+        /// Use API.Gumps.AddControlOnClick instead.
         /// </summary>
-        /// <param name="control">The control listening for clicks</param>
-        /// <param name="onClick">The callback function</param>
-        /// <param name="leftOnly">Only accept left mouse clicks?</param>
-        /// <returns>Returns the control so methods can be chained.</returns>
-        public object AddControlOnClick(object control, object onClick, bool leftOnly = true)
-        {
-            if (control == null || onClick == null || !engine.Operations.IsCallable(onClick))
-                return control;
-
-            Control wControl = null;
-
-            if(control is Control)
-                wControl = (Control)control;
-            else if (control is PyBaseControl pbc && pbc.Control != null)
-                wControl = pbc.Control;
-
-            if (wControl == null)
-                return control;
-
-            wControl.AcceptMouseInput = true;
-
-            wControl.MouseUp += (s, e) =>
-            {
-                if (leftOnly && e.Button != MouseButtonType.Left)
-                    return;
-
-                this?.ScheduleCallback
-                (() =>
-                    {
-                        try
-                        {
-                            engine.Operations.Invoke(onClick);
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"Script callback error: {ex}");
-                        }
-                    }
-                );
-            };
-
-            return control;
-        }
-
+        public object AddControlOnClick(object control, object onClick, bool leftOnly = true) => Gumps.AddControlOnClick(control, onClick, leftOnly);
         /// <summary>
-        /// Add onDispose(Closed) callback to a control.
-        /// Example:
-        /// ```py
-        /// def onClose():
-        ///     API.Stop()
-        ///
-        /// gump = API.CreateGump()
-        /// gump.SetRect(100, 100, 200, 200)
-        ///
-        /// bg = API.CreateGumpColorBox(opacity=0.7, color="#000000")
-        /// gump.Add(bg.SetRect(0, 0, 200, 200))
-        ///
-        /// API.AddControlOnDisposed(gump, onClose)
-        /// ```
+        /// Use API.Gumps.AddControlOnDisposed instead.
         /// </summary>
-        /// <param name="control"></param>
-        /// <param name="onDispose"></param>
-        /// <returns></returns>
-        public PyBaseControl AddControlOnDisposed(PyBaseControl control, object onDispose)
-        {
-            if (control == null || onDispose == null || control.Control == null || !engine.Operations.IsCallable(onDispose))
-                return control;
-
-            control.Control.Disposed += (s, e) =>
-            {
-                this?.ScheduleCallback
-                (() =>
-                    {
-                        try
-                        {
-                            engine.Operations.Invoke(onDispose);
-                        }
-                        catch (Exception ex)
-                        {
-                        }
-                    }
-                );
-            };
-
-            return control;
-        }
+        public PyBaseControl AddControlOnDisposed(PyBaseControl control, object onDispose) => Gumps.AddControlOnDisposed(control, onDispose);
 
         #endregion
 
@@ -3773,7 +3636,7 @@ namespace ClassicUO.LegionScripting
 
                 foreach (Skill s in World.Player.Skills)
                 {
-                    if (s.Name.Contains(skill))
+                    if (s?.Name?.Contains(skill) == true)
                         return s;
                 }
 
@@ -3793,6 +3656,8 @@ namespace ClassicUO.LegionScripting
         public void DisplayRange(ushort distance, ushort hue = 22) => MainThreadQueue.InvokeOnMainThread
         (() =>
             {
+                if (ProfileManager.CurrentProfile == null) return;
+
                 if (distance == 0)
                 {
                     ProfileManager.CurrentProfile.DisplayRadius = false;
@@ -3821,7 +3686,7 @@ namespace ClassicUO.LegionScripting
                 if (string.IsNullOrEmpty(scriptName))
                     throw new Exception("[ToggleScript] Script name can't be empty.");
 
-                foreach (var script in LegionScripting.LoadedScripts)
+                foreach (ScriptFile script in LegionScripting.LoadedScripts)
                 {
                     if (script.FileName == scriptName)
                     {
@@ -3846,7 +3711,7 @@ namespace ClassicUO.LegionScripting
                 if (string.IsNullOrEmpty(scriptName))
                     GameActions.Print(World, "[PlayScript] Script name can't be empty.");
 
-                foreach (var script in LegionScripting.LoadedScripts)
+                foreach (ScriptFile script in LegionScripting.LoadedScripts)
                 {
                     if (script.FileName == scriptName)
                     {
@@ -3867,7 +3732,7 @@ namespace ClassicUO.LegionScripting
                 if (string.IsNullOrEmpty(scriptName))
                     GameActions.Print(World, "[StopScript] Script name can't be empty.");
 
-                foreach (var script in LegionScripting.LoadedScripts)
+                foreach (ScriptFile script in LegionScripting.LoadedScripts)
                 {
                     if (script.FileName == scriptName)
                     {
@@ -3939,7 +3804,7 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <returns></returns>
-        public bool IsProcessingMoveQueue() => MainThreadQueue.InvokeOnMainThread(() => !MoveItemQueue.Instance.IsEmpty);
+        public bool IsProcessingMoveQueue() => MainThreadQueue.InvokeOnMainThread(() => !ObjectActionQueue.Instance.IsEmpty); //Todo: check if any items of MoveItem priority exist
 
         /// <summary>
         /// Check if the use item queue is being processed. You can use this to prevent actions if the queue is being processed.
@@ -3950,7 +3815,7 @@ namespace ClassicUO.LegionScripting
         /// ```
         /// </summary>
         /// <returns></returns>
-        public bool IsProcessingUseItemQueue() => MainThreadQueue.InvokeOnMainThread(() => !UseItemQueue.Instance.IsEmpty);
+        public bool IsProcessingUseItemQueue() => MainThreadQueue.InvokeOnMainThread(() => !ObjectActionQueue.Instance.IsEmpty);
 
         /// <summary>
         /// Check if the global cooldown is currently active. This applies to actions like moving or using items,
@@ -4050,6 +3915,9 @@ namespace ClassicUO.LegionScripting
         /// <param name="map"></param>
         public void RemoveMarkedTile(int x, int y, int map = -1) => MainThreadQueue.InvokeOnMainThread(() =>
         {
+            if (World?.Map == null)
+                return;
+
             if (map < 0)
                 map = World.Map.Index;
 

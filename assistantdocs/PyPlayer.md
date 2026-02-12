@@ -9,6 +9,18 @@ description:  Represents a Python-accessible player character with full stat and
 
 
 ## Properties
+### `X`
+
+**Type:** `ushort`
+
+### `Y`
+
+**Type:** `ushort`
+
+### `Z`
+
+**Type:** `sbyte`
+
 ### `Strength`
 
 **Type:** `ushort`
@@ -89,23 +101,23 @@ description:  Represents a Python-accessible player character with full stat and
 
 **Type:** `short`
 
-### `MaxPhysicResistence`
+### `MaxPhysicResistance`
 
 **Type:** `short`
 
-### `MaxFireResistence`
+### `MaxFireResistance`
 
 **Type:** `short`
 
-### `MaxColdResistence`
+### `MaxColdResistance`
 
 **Type:** `short`
 
-### `MaxPoisonResistence`
+### `MaxPoisonResistance`
 
 **Type:** `short`
 
-### `MaxEnergyResistence`
+### `MaxEnergyResistance`
 
 **Type:** `short`
 
@@ -161,6 +173,14 @@ description:  Represents a Python-accessible player character with full stat and
 
 **Type:** `short`
 
+### `IsCasting`
+
+**Type:** `bool`
+
+### `IsRecovering`
+
+**Type:** `bool`
+
 ### `Luck`
 
 **Type:** `ushort`
@@ -208,6 +228,14 @@ description:  Represents a Python-accessible player character with full stat and
 ### `MaxStaminaIncrease`
 
 **Type:** `short`
+
+### `IsHidden`
+
+**Type:** `bool`
+
+### `IsWalking`
+
+**Type:** `bool`
 
 ### `InWarMode`
 

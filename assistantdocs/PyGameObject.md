@@ -16,33 +16,6 @@ description:  Base class for all Python-accessible game world objects.   Encapsu
  Check if the object is impassible or not based on item data.
 
 
-### `Graphic`
-
-**Type:** `ushort`
-
- The graphic ID of the object, representing its visual appearance.
-
-
-### `Hue`
-
-**Type:** `ushort`
-
- The hue (color tint) applied to the object.
-
-
-### `Distance`
-
-**Type:** `int`
-
-### `__class__`
-
-**Type:** `string`
-
- The Python-visible class name of this object.
- Accessible in Python as <c>obj.__class__</c> .
-
-
-
 ### `X`
 
 **Type:** `ushort`
@@ -64,11 +37,61 @@ description:  Base class for all Python-accessible game world objects.   Encapsu
  The Z-coordinate (elevation) of the object in the game world.
 
 
+### `Graphic`
+
+**Type:** `ushort`
+
+ The graphic ID of the object, representing its visual appearance.
+
+
+### `Hue`
+
+**Type:** `ushort`
+
+ The hue (color tint) applied to the object.
+
+
+### `Distance`
+
+**Type:** `int`
+
+### `IsDestroyed`
+
+**Type:** `bool`
+
+### `__class__`
+
+**Type:** `string`
+
+ The Python-visible class name of this object.
+ Accessible in Python as <c>obj.__class__</c> .
+
+
+
 
 ## Enums
 *No enums found.*
 
 ## Methods
+### SetOutlineColor
+`(htmlColor)`
+ Set an objects outline color using html hex colors.
+ Example:
+ ```py
+ API.Player.SetOutlineColor("#105510")
+ ```
+
+
+**Parameters:**
+
+| Name | Type | Optional | Description |
+| --- | --- | --- | --- |
+| `htmlColor` | `string` | ❌ No |  |
+
+**Return Type:** `void` *(Does not return anything)*
+
+---
+
 ### SetHue
 `(hue)`
  Set the hue of a game object.
