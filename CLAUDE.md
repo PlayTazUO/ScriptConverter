@@ -4,25 +4,25 @@
 This project converts game scripts from various scripting systems to the Legion Scripting API.
 
 ## Key Files
-- `API.cs`: C# class providing all Legion Scripting access points
+- `API.md`: Markdown documention containing all available classes and methods in the main API class
 - `API.py`: Auto-generated file from API.cs for IDE autocomplete
 - `assistantdocs/`: Contains documentation for various scripting systems
 
 ## Legion Scripting API
 Legion Scripting is a scripting system for an FNA game using IronPython, allowing players to script in-game functionality.
 
-## Conversion Guidelines
+## Guidelines
 
 ### Primary Goal
-Convert scripts from other scripting languages/systems into Legion Scripting API calls.
+Convert scripts from other scripting languages/systems into Legion Scripting API calls OR create new scripts in python using the Legion Scripting API.
 
 ### Reference Documentation
 - Use files in `assistantdocs/` folder for documentation on source scripting systems
-- Always examine API.cs and API.py to understand available Legion Scripting methods
+- Always examine API.md and API.py to understand available Legion Scripting methods
 
 ### Conversion Process
 1. Analyze source script to understand functionality
-2. Identify equivalent Legion API methods in API.cs/API.py
+2. Identify equivalent Legion API methods in API.md/API.py
 3. Convert syntax and method calls to Legion format
 4. Maintain original script logic and behavior
 5. Test converted script for compatibility
