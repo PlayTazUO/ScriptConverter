@@ -28,6 +28,22 @@ class ApiEntity(ApiGameObject):
         """
         pass
 
+    def Target(self) -> None:
+        """
+         Attempts to target this entity. Only has any effect while the client is waiting for a target selection.
+        
+        """
+        pass
+
+    def TargetRel(self, xOffset: "int", yOffset: "int", tilesOnly: "bool" = True) -> None:
+        """
+         Attempts to target the spot at an offset from this entity's position, resolving it the same way a
+         click would: the topmost visible object there is targeted, whether that is an entity, a static/multi,
+         or land. Only has any effect while the client is waiting for a target selection.
+        
+        """
+        pass
+
 class ApiGameObject:
     ""
     Impassible: bool = None
@@ -55,6 +71,19 @@ class ApiGameObject:
     def SetHue(self, hue: "int") -> None:
         """
          Set the hue of a game object.
+        
+        """
+        pass
+
+    def Highlight(self, hue: "int | None" = None) -> None:
+        """
+         Highlight this object by setting its hue. The original hue is remembered so it can be restored.
+         Call with `None` to restore the original hue.
+         Example:
+         ```py
+         obj.Highlight(0x0021)
+         obj.Highlight(None)
+         ```
         
         """
         pass
@@ -107,7 +136,7 @@ class ApiItem(ApiEntity):
 
     def GetContainerGump(self) -> "ApiUiBaseControl":
         """
-         If this item is a container ( item.IsContainer ) and is open, this will return the grid container or container gump for it.
+         If this item is a container ( item.IsContainer ) and is open, this will return the grid container, container gump, or grid loot gump for it.
         
         """
         pass
@@ -193,12 +222,27 @@ class ApiMobile(ApiEntity):
     IsMounted: bool = None
     IsDrivingBoat: bool = None
     IsRunning: bool = None
+    IsParalyzed: bool = None
     Direction: str = None
     Notoriety: Notoriety = None
     InWarMode: bool = None
     Backpack: ApiItem = None
     Mount: ApiItem = None
     __class__: str = None
+
+    def Highlight(self, hue: "int | None" = None) -> None:
+        """
+         Highlight this mobile and all of its equipped items with the given hue.
+         The original hues are remembered so they can be restored.
+         Call with `None` to restore the mobile and its equipped items to their original hues.
+         Example:
+         ```py
+         mob.Highlight(0x0021)
+         mob.Highlight(None)
+         ```
+        
+        """
+        pass
 
     def NameAndProps(self, wait: "bool" = False, timeout: "int" = 10) -> "str":
         """
@@ -423,6 +467,41 @@ class ApiUiBaseControl:
         """
         pass
 
+    def SetTooltip(self, text: "str") -> "ApiUiBaseControl":
+        """
+         Sets a plain text tooltip that is shown when hovering this control.
+         Automatically enables mouse input so the tooltip can be triggered by hovering.
+         Used in python API
+        
+        """
+        pass
+
+    def SetEntityTooltip(self, serial: "int") -> "ApiUiBaseControl":
+        """
+         Sets the tooltip of this control to display the properties of an item/entity, as if hovering that item.
+         Automatically enables mouse input so the tooltip can be triggered by hovering.
+         Used in python API
+        
+        """
+        pass
+
+    def SetAcceptMouseInput(self, enabled: "bool") -> "ApiUiBaseControl":
+        """
+         Sets whether this control accepts mouse input. Mouse input must be enabled for
+         hover-based features such as tooltips to work.
+         Used in python API
+        
+        """
+        pass
+
+    def ClearTooltip(self) -> "ApiUiBaseControl":
+        """
+         Clears the tooltip from this control.
+         Used in python API
+        
+        """
+        pass
+
     def Clear(self) -> "ApiUiBaseControl":
         """
          Clears all child controls from this control.
@@ -564,7 +643,7 @@ class ApiUiGump:
         """
         pass
 
-    def CreateModernGump(self, x: "int", y: "int", width: "int", height: "int", resizable: "bool" = True, minWidth: "int" = 50, minHeight: "int" = 50, onResized: "Any" = None) -> "ApiUiNineSliceGump":
+    def CreateModernGump(self, x: "int", y: "int", width: "int", height: "int", resizable: "bool" = True, minWidth: "int" = 50, minHeight: "int" = 50, onResized: "Any" = None, keepOpen: "bool" = False) -> "ApiUiNineSliceGump":
         """
          Creates a modern nine-slice gump using ModernUIConstants for consistent styling.
          The gump uses the standard modern UI panel texture and border size internally.
@@ -648,6 +727,22 @@ class ApiUiGump:
         """
         pass
 
+    def CreateGumpRenderedMapArea(self, mapIndex: "int", mapX: "int", mapY: "int", mapWidth: "int", mapHeight: "int", x: "int", y: "int", width: "int", height: "int") -> "Any":
+        """
+         Create a rendered map area, displaying a region of the world map as a texture.
+         Example:
+         ```py
+         gump = API.CreateGump()
+         gump.SetRect(100, 100, 200, 200)
+        
+         map = API.CreateGumpRenderedMapArea(0, 1000, 1000, 1100, 1100, 0, 0, 200, 200)
+         gump.Add(map)
+         API.AddGump(gump)
+         ```
+        
+        """
+        pass
+
     def LegionTextureControl(self, textureName: "str", width: "int" = 0, height: "int" = 0) -> "Any":
         """
          Create an image control that displays a named PNG texture loaded from a ZIP archive.
@@ -714,7 +809,7 @@ class ApiUiGump:
         """
         pass
 
-    def CreateGumpTextBox(self, text: "str" = "", width: "int" = 200, height: "int" = 30, multiline: "bool" = False) -> "ApiUiTtfTextInputField":
+    def CreateGumpTextBox(self, text: "str" = "", width: "int" = 200, height: "int" = 30, multiline: "bool" = False, fontSize: "float" = 20) -> "ApiUiTtfTextInputField":
         """
          Create a text area control.
          Example:
@@ -1043,6 +1138,10 @@ class ApiUiRadioButton(ApiUiCheckbox):
         """
         pass
 
+class ApiUiRenderedMapArea(ApiUiBaseControl):
+    ""
+    Alpha: float = None
+
 class ApiUiResizableStaticPic(ApiUiBaseControl):
     ""
     Hue: int = None
@@ -1081,6 +1180,7 @@ class ApiUiTiledGumpPic(ApiUiBaseControl):
 class ApiUiTtfTextInputField(ApiUiBaseControl):
     ""
     Text: str = None
+    FontSize: float = None
     CaretIndex: int = None
     NumbersOnly: bool = None
     AcceptKeyboardInput: bool = None
@@ -1156,7 +1256,7 @@ def ProcessCallbacks() -> None:
      Use this when you need to wait for players to click buttons.
      Example:
      ```py
-     while True:
+     while not API.StopRequested:
        API.ProcessCallbacks()
        API.Pause(0.1)
      ```
@@ -1175,7 +1275,7 @@ def OnHotKey(key: "str", callback: "Any" = None) -> None:
      def on_shift_a():
          API.SysMsg("SHIFT+A pressed!")
      API.OnHotKey("SHIFT+A", on_shift_a)
-     while True:
+     while not API.StopRequested:
        API.ProcessCallbacks()
        API.Pause(0.1)
      ```
@@ -1185,6 +1285,15 @@ def OnHotKey(key: "str", callback: "Any" = None) -> None:
      ```
      The <paramref name="key"/> can include modifiers (CTRL, SHIFT, ALT),
      for example: "CTRL+SHIFT+F1" or "ALT+A".
+    
+    """
+    pass
+
+def IsKeyPressed(key: "str") -> "bool":
+    """
+     Returns true if the given key combination is currently held down.
+     The key format matches `OnHotKey` , e.g. "CTRL+SHIFT+F1" or "A".
+     Extra modifiers beyond those specified do not prevent a match.
     
     """
     pass
@@ -1358,6 +1467,20 @@ def Contents(serial: "int") -> "int":
     """
     pass
 
+def GetSpellsInSpellbook(serial: "int") -> "list[str]":
+    """
+     Get the names of all spells scribed into a spellbook.
+     Example:
+     ```py
+     spells = API.GetSpellsInSpellbook(book_serial)
+     if spells:
+       for spell in spells:
+         API.SysMsg(spell)
+     ```
+    
+    """
+    pass
+
 def ContextMenu(serial: "int", entry: "int") -> None:
     """
      Send a context menu(right click menu) response.
@@ -1365,6 +1488,19 @@ def ContextMenu(serial: "int", entry: "int") -> None:
      Example:
      ```py
      API.ContextMenu(API.Player, 1)
+     ```
+    
+    """
+    pass
+
+def ContextMenu(serial: "int", entry: "str", timeout: "float" = 5) -> "bool":
+    """
+     Send a context menu(right click menu) response by matching the entry text.
+     This opens the menu, finds the entry whose text matches, and responds with the correct index.
+     The match is case-insensitive and matches the first entry that contains the given text.
+     Example:
+     ```py
+     API.ContextMenu(API.Player, "Open Paperdoll")
      ```
     
     """
@@ -1503,7 +1639,7 @@ def DropFromCursor(serial: "int" = 0, x: "int" = 1337, y: "int" = 1337, z: "int"
 
 def GetHeldItem() -> "int":
     """
-     Retrieves data of the currently held item on the game cursor.
+     Retrieves serial of the currently held item on the game cursor.
     
     """
     pass
@@ -1631,6 +1767,48 @@ def ActiveBuffs() -> "list[ApiBuff]":
      buffs = API.ActiveBuffs()
      for buff in buffs:
          API.SysMsg(buff.Title)
+     ```
+    
+    """
+    pass
+
+def ActiveSpells() -> "list[int]":
+    """
+     Get a list of spell ids for spells that are currently toggled on/active.
+     These are toggle spells/moves (for example Ninjitsu or Bushido moves) that the server
+     reports as active, the same ones the spell bar highlights.
+     Example:
+     ```py
+     for spellId in API.ActiveSpells():
+         API.SysMsg("Active spell id: " + str(spellId))
+     ```
+    
+    """
+    pass
+
+def ActiveSpellNames() -> "list[str]":
+    """
+     Get a list of names for spells that are currently toggled on/active.
+     These are toggle spells/moves (for example Ninjitsu or Bushido moves) that the server
+     reports as active, the same ones the spell bar highlights.
+     Example:
+     ```py
+     for name in API.ActiveSpellNames():
+         API.SysMsg("Active spell: " + name)
+     ```
+    
+    """
+    pass
+
+def IsSpellActive(spell: "Any") -> "bool":
+    """
+     Check if a toggle spell/move is currently active.
+     You can pass a spell name (for example "Confidence") or a spell id.
+     These are toggle spells/moves that the server reports as active, the same ones the spell bar highlights.
+     Example:
+     ```py
+     if API.IsSpellActive("Confidence"):
+         API.SysMsg("Confidence is active!")
      ```
     
     """
@@ -1860,6 +2038,50 @@ def CreateCooldownBar(seconds: "float", text: "str", hue: "int") -> None:
     """
     pass
 
+def UpdateCooldown(name: "str", maxValue: "float" = -1, currentValue: "float" = -1) -> None:
+    """
+     Updates an existing cooldown bar. Only the provided values are applied.
+     Example:
+     ```py
+     API.UpdateCooldown("Healing", maxValue=10, currentValue=5)
+     ```
+    
+    """
+    pass
+
+def RestartCooldown(name: "str") -> None:
+    """
+     Restarts the countdown of an existing cooldown bar to its full duration.
+     Example:
+     ```py
+     API.RestartCooldown("Healing")
+     ```
+    
+    """
+    pass
+
+def DeleteCooldown(name: "str") -> None:
+    """
+     Deletes an existing cooldown bar.
+     Example:
+     ```py
+     API.DeleteCooldown("Healing")
+     ```
+    
+    """
+    pass
+
+def CooldownExists(name: "str") -> "bool":
+    """
+     Checks whether a cooldown bar with the given name exists.
+     Example:
+     ```py
+     if API.CooldownExists("Healing"):
+     ```
+    
+    """
+    pass
+
 def IgnoreObject(serial: "int") -> None:
     """
      Adds an item or mobile to your ignore list.
@@ -1908,7 +2130,7 @@ def OnIgnoreList(serial: "int") -> "bool":
     """
     pass
 
-def Pathfind(x: "int", y: "int", z: "int" = 1337, distance: "int" = 1, wait: "bool" = False, timeout: "int" = 10) -> "bool":
+def Pathfind(x: "int", y: "int", z: "int" = 1337, distance: "int" = 1, wait: "bool" = False, timeout: "int" = 10, run: "bool" = True) -> "bool":
     """
      Attempt to pathfind to a location.  This will fail with large distances.
      Example:
@@ -1919,7 +2141,7 @@ def Pathfind(x: "int", y: "int", z: "int" = 1337, distance: "int" = 1, wait: "bo
     """
     pass
 
-def PathfindEntity(entity: "int", distance: "int" = 1, wait: "bool" = False, timeout: "int" = 10) -> "bool":
+def PathfindEntity(entity: "int", distance: "int" = 1, wait: "bool" = False, timeout: "int" = 10, run: "bool" = True) -> "bool":
     """
      Attempt to pathfind to a mobile or item.
      Example:
@@ -2121,7 +2343,7 @@ def RequestTarget(timeout: "float" = 5) -> "int":
 
 def RequestAnyTarget(timeout: "float" = 5) -> "ApiGameObject":
     """
-     Prompts the player to target any object in the game world, including an `Item` , `Mobile` , `Land` tile, `Static` , or `Multi` .
+     Prompts the player to target any object in the game world, including an Item, Mobile, Land tile, Static, or Multi.
      Waits for the player to select a target within a given timeout period.
     
     """
@@ -2133,6 +2355,18 @@ def TargetSelf() -> None:
      Example:
      ```py
      API.TargetSelf()
+     ```
+    
+    """
+    pass
+
+def TargetRel(xOffset: "int", yOffset: "int", tilesOnly: "bool" = True) -> None:
+    """
+     Target the spot at an offset from your position, resolving it the same way a click would:
+     the topmost visible object there is targeted, whether that is an entity, a static/multi, or land.
+     Example:
+     ```py
+     API.TargetRel(1, 1)
      ```
     
     """
@@ -2150,10 +2384,10 @@ def TargetLandRel(xOffset: "int", yOffset: "int") -> None:
     """
     pass
 
-def TargetTileRel(xOffset: "int", yOffset: "int", graphic: "int" = 1337) -> None:
+def TargetTileRel(xOffset: "int", yOffset: "int", graphic: "int" = 1337, tilesOnly: "bool" = True) -> None:
     """
-     Target a tile relative to your location.
-     If this doesn't work, try TargetLandRel instead.'
+     Target the highest visible object at a tile relative to your location, skipping land.
+     Resolves the spot the same way <see cref="TargetRel"/> does, but never falls back to land.
      Example:
      ```py
      API.TargetTileRel(1, 1)
@@ -2188,6 +2422,20 @@ def CancelTarget() -> None:
      if API.WaitForTarget():
        API.CancelTarget()
        API.SysMsg("Targeting cancelled, april fools made you target something!")
+     ```
+    
+    """
+    pass
+
+def SetLastTarget(serial: "int | None" = None, x: "int | None" = None, y: "int | None" = None, z: "int | None" = None, graphic: "int | None" = None) -> None:
+    """
+     Override the client's last target. Pass a serial for an entity, or a location (x/y/z)
+     for a land tile. Include graphic to mark the location as a static instead.
+     Example:
+     ```py
+     API.SetLastTarget(serial=0x12345678)
+     API.SetLastTarget(x=1243, y=1337, z=0)
+     API.SetLastTarget(x=1243, y=1337, z=0, graphic=0x1)
      ```
     
     """
@@ -2629,7 +2877,7 @@ def OnStop(callback: "Any" = None) -> None:
      def on_stop():
        API.SysMsg("Cleaning up before stopping...")
      API.OnStop(on_stop)
-     while True:
+     while not API.StopRequested:
        API.ProcessCallbacks()
        API.Pause(0.1)
      ```
@@ -2671,6 +2919,28 @@ def Virtue(virtue: "str") -> None:
      Example:
      ```py
      API.Virtue("honor")
+     ```
+    
+    """
+    pass
+
+def OpenQuestLog() -> None:
+    """
+     Open the quest log gump.
+     Example:
+     ```py
+     API.OpenQuestLog()
+     ```
+    
+    """
+    pass
+
+def OpenHelp() -> None:
+    """
+     Open the help menu.
+     Example:
+     ```py
+     API.OpenHelp()
      ```
     
     """
@@ -2753,9 +3023,10 @@ def FindMobile(serial: "int") -> "ApiMobile":
     """
     pass
 
-def GetAllMobiles(graphic: "int | None" = None, distance: "int | None" = None, notoriety: "list[Notoriety]" = None) -> "list[ApiMobile]":
+def GetAllMobiles(graphic: "int | None" = None, distance: "int | None" = None, notoriety: "list[Notoriety]" = None, sortby: "str" = "Distance", name: "str" = None, graphics: "list[int]" = None, minDistance: "int | None" = None, isHuman: "bool | None" = None, isFemale: "bool | None" = None, isGhost: "bool | None" = None, isFriend: "bool | None" = None, poisoned: "bool | None" = None, paralyzed: "bool | None" = None, hasLineOfSight: "bool | None" = None, hues: "list[int]" = None) -> "list[ApiMobile]":
     """
      Return a list of all mobiles the client is aware of, optionally filtered by graphic, distance, and/or notoriety.
+     Any additional filter is ignored unless supplied.
      Example:
      ```py
      # Get all mobiles
@@ -2766,6 +3037,12 @@ def GetAllMobiles(graphic: "int | None" = None, distance: "int | None" = None, n
      nearby_humans = API.GetAllMobiles(400, 5)
      # Get all enemies (murderers and criminals) within 15 tiles
      enemies = API.GetAllMobiles(distance=15, notoriety=[API.Notoriety.Murderer, API.Notoriety.Criminal])
+     # Get all mobiles sorted by current hits, lowest first
+     sorted_by_hits = API.GetAllMobiles(sortby="hits")
+     # Get all poisonous ogres within 10 tiles in line of sight
+     targets = API.GetAllMobiles(name="ogre", distance=10, poisoned=True, hasLineOfSight=True)
+     # Get only dead friends with a specific hue, at least 2 tiles away
+     ghosts = API.GetAllMobiles(isGhost=True, isFriend=True, minDistance=2, hues=[0x83EA])
      ```
     
     """
@@ -2971,7 +3248,7 @@ def CreateGumpRadioButton(text: "str" = "", group: "int" = 0, inactive: "int" = 
     """
     pass
 
-def CreateGumpTextBox(text: "str" = "", width: "int" = 200, height: "int" = 30, multiline: "bool" = False) -> "ApiUiTtfTextInputField":
+def CreateGumpTextBox(text: "str" = "", width: "int" = 200, height: "int" = 30, multiline: "bool" = False, fontSize: "float" = 20) -> "ApiUiTtfTextInputField":
     """
      Use API.Gumps.CreateGumpTextBox instead.
     
@@ -3061,27 +3338,61 @@ def DisplayRange(distance: "int", hue: "int" = 22) -> None:
     """
     pass
 
-def ToggleScript(scriptName: "str") -> None:
+def ToggleScript(scriptPath: "str") -> None:
     """
      Toggle another script on or off.
      Example:
      ```py
-     API.ToggleScript("MyScript.py")
+     API.ToggleScript("mygroup/MyScript.py")
      ```
     
     """
     pass
 
-def PlayScript(scriptName: "str") -> None:
+def PlayScript(scriptPath: "str") -> None:
     """
      Play a legion script.
+     Example:
+     ```py
+     API.PlayScript("mygroup/MyScript.py")
+     ```
     
     """
     pass
 
-def StopScript(scriptName: "str") -> None:
+def StopScript(scriptPath: "str") -> None:
     """
      Stop a legion script.
+     Example:
+     ```py
+     API.StopScript("mygroup/MyScript.py")
+     ```
+    
+    """
+    pass
+
+def ListRunningScripts() -> "list[str]":
+    """
+     Get the paths of all currently running legion scripts.
+     The paths are relative to the LegionScripts folder and can be passed
+     straight back to PlayScript, StopScript, ToggleScript or IsScriptRunning.
+     Example:
+     ```py
+     for path in API.ListRunningScripts():
+         API.SysMsg(path)
+     ```
+    
+    """
+    pass
+
+def IsScriptRunning(scriptPath: "str") -> "bool":
+    """
+     Check if a legion script is currently running.
+     Example:
+     ```py
+     if not API.IsScriptRunning("mygroup/MyScript.py"):
+         API.PlayScript("mygroup/MyScript.py")
+     ```
     
     """
     pass
@@ -3364,6 +3675,12 @@ class EventSinkApiDeclaration:
          Invoked when a container is opened.
          The event's 'sender' is the Item, the event's argument is the item's serial
         
+        """
+        pass
+
+    def ObjectUsed(self, callback: "Any") -> None:
+        """
+        Invoked when the client sends a double-click (use) request for an object's serial.
         """
         pass
 
