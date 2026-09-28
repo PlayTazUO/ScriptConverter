@@ -1,8 +1,9 @@
 # Legion Script AI Starting Point
 
-This repository is a starting point for using an LLM (like Claude, ChatGPT, or a local
-model) to **create new scripts** or **convert existing scripts** into the Legion
-Scripting API — an IronPython scripting system for an FNA game.
+This repository is a starting point for using a coding LLM/agent (like opencode,
+Claude Code, Cursor, or a local model with repo access) to **create new scripts** or
+**convert existing scripts** into the Legion Scripting API — an IronPython scripting
+system for an FNA game.
 
 The repo gives the model the context it needs: the full Legion API reference and
 documentation for the other scripting systems you might be converting from.
@@ -12,26 +13,27 @@ documentation for the other scripting systems you might be converting from.
 | Path | Purpose |
 | --- | --- |
 | `API.md` / `API.py` | Full Legion Scripting API reference and autocomplete stub |
-| `CLAUDE.md` | Guidelines the LLM should follow when converting/creating scripts |
+| `CLAUDE.md` / `AGENTS.md` | Guidelines the LLM follows when converting/creating scripts |
 | `assistantdocs/` | Docs for source scripting systems (Razor Enhanced, Razor CE, UOSteam, etc.) |
 | `converted/` | Output folder — finished scripts go here, one subfolder per script |
 
+The `CLAUDE.md` / `AGENTS.md` files tell the LLM to read `API.md`, `API.py`, and the
+`assistantdocs/` folder on its own, so you don't need to paste them into the chat.
+
 ## Requirements
 
-- An LLM with access to this repository. The easiest options are:
-  - A coding agent (e.g. opencode, Claude Code, Cursor) opened **in this repo**.
-  - A chat model where you paste the relevant docs (`API.md`, `CLAUDE.md`, and the
-    source script) into the conversation.
+- An LLM with access to this repository, e.g. a coding agent (opencode, Claude Code,
+  Cursor, etc.) opened **in this repo**.
 - Git and a text editor.
 
 ## How to use an LLM with this repo
 
 ### 1. Open the repo with your LLM
 
-Point your coding agent (opencode, Claude Code, etc.) at this folder. The agent will
-automatically read `CLAUDE.md`, which tells it how to write Legion scripts. If you are
-using a plain chat model, paste the contents of `CLAUDE.md`, the relevant parts of
-`API.md`/`API.py`, and your source script.
+Point your coding agent (opencode, Claude Code, etc.) at this folder and let it work.
+The agent reads `CLAUDE.md`/`AGENTS.md` automatically, which point it at `API.md`,
+`API.py`, and `assistantdocs/`. Just describe what you want and let the agent find the
+docs it needs.
 
 ### 2. Pick your task
 
